@@ -319,7 +319,7 @@ static void stepFjSetpoint(int dir) {
   setFj(best); macroActive = true; stowing = false;
 }
 
-// ------------------------------ camera self-check (forearm decal) ------------------------------
+// ------------------------------ camera self-check (arm markers: brace panel + far-plate strip) ------------------------------
 static double refD[3] = {0, 0, 0};              // camera change since the baseline: d_pitch, d_yaw, d_roll [rad]
 static bool refHave = false;
 static char ccMsg[48] = "not run";
@@ -331,10 +331,7 @@ static double ccAcc[3] = {0, 0, 0};
 static std::uint32_t autoStartMs = 0;
 static bool autoWasRunning = false;
 
-static bool haveDecalBaseline() {
-  for (int k = 0; k < 4; ++k) if (cfg::REF_DECAL_U[k] != 0 || cfg::REF_DECAL_V[k] != 0) return true;
-  return false;
-}
+static bool haveDecalBaseline() { return haveBaseline(cfg::CAM_SIDE); }   // this corner's baseline, >= MARK_MIN_SOLVE blocks
 static void startAutoNow(int dir) {
   diningAuto.start(dir);
   armJ.setTarget(cfg::ARM_AUTO_CARRY_DEG);   // carry low: the plate must not hide the tables
@@ -380,9 +377,9 @@ static void ccStep(bool newFrame, const std::vector<Blob>& blobs) {
       break;
     case CC::COLLECT: {
       if (!newFrame) break;
-      const DecalResult R = decalCheck(CAM, cfg::CAM_SIDE, blobs.data(), (int)blobs.size(), armDeg, true,
-                                       cfg::REF_DECAL_U, cfg::REF_DECAL_V, cfg::REF_DECAL_DEG, cfg::REF_SEARCH_PX);
-      ccSquares = R.squares;
+      const MarkBase B = markerBaseline(cfg::CAM_SIDE);
+      const MarkerResult R = markerCheck(CAM, cfg::CAM_SIDE, blobs.data(), (int)blobs.size(), armDeg, true, B.u, B.v, B.deg);
+      ccSquares = R.n;
       if (R.sideWarn) {                         // the camera sees the OTHER face: config corner is wrong
         std::snprintf(ccMsg, sizeof ccMsg, "CAMERA ON OTHER CORNER? check CAM_SIDE");
         warn("CAM SIDE WRONG", 6000); say("Auto cancelled");
@@ -406,6 +403,10 @@ static void ccStep(bool newFrame, const std::vector<Blob>& blobs) {
 
 // ------------------------------ auto place hook ------------------------------
 // Called every loop while the state machine is in PLACE. Non-blocking. Returns true when DONE.
+// The plate HANGS from its PVC stem (config.hpp PLATE HOLDER): 1) lower until the plate rests on the table,
+// 2) open the hook (claw servo), 3) lower the fork off the cap. NO lift here: lifting with the fork still around
+// the stem would pick the plate up again. The auto then BACKS OUT (the fork slot is open at the front) and the
+// arm goes back up to AUTO CARRY when the auto is DONE (see "auto just ended" in opcontrol).
 static bool placeHook(bool firstCall) {
   static int phase = 0;
   static std::uint32_t tPhase = 0, releasedAt = 0;
@@ -414,14 +415,15 @@ static bool placeHook(bool firstCall) {
     if ((armPotOk && armJ.atTarget(armDeg)) || pros::millis() - tPhase > 1500) { phase = 1; tPhase = pros::millis(); claw(cfg::CLAW_OPEN); }
     return false;
   }
-  if (phase == 1 && pros::millis() - tPhase > 300) { phase = 2; armJ.setTarget(cfg::ARM_AUTO_CARRY_DEG); }   // 2) lift back
+  if (phase == 1 && pros::millis() - tPhase > 300) { phase = 2; tPhase = pros::millis(); armJ.setTarget(cfg::ARM_AUTO_RELEASE_DEG); }  // 3) fork off the cap
+  if (phase == 1) return false;
   const std::uint32_t dt = pros::millis() - tPhase;
   if (cfg::USE_PLATE_SWITCH) {
     if (!plateSw->pressed() && releasedAt == 0) releasedAt = pros::millis();
     if (releasedAt != 0 && pros::millis() - releasedAt > 150) return true;
     return dt > 2000;
   }
-  return dt > 400;
+  return (armPotOk && armJ.atTarget(armDeg)) || dt > 800;
 }
 
 // ------------------------------ PROS entry points ------------------------------
@@ -429,7 +431,7 @@ void initialize() {
   vision.reset();
   vision.enable_detection_types(pros::AivisionModeType::tags);
   vision.set_tag_family(pros::AivisionTagFamily::tag_21H7);   // Circle21h7 (Rule 3.3.2.2.A.B)
-  if (cfg::USE_DECAL_REF)                                      // the 4 printed decal colours (ids 1..4)
+  if (cfg::USE_DECAL_REF)                                      // the 4 printed marker colours (ids 1..4)
     for (int i = 0; i < 4; ++i)
       vision.set_color({(std::uint8_t)(i + 1), cfg::COLOR_RGB[i][0], cfg::COLOR_RGB[i][1], cfg::COLOR_RGB[i][2],
                         cfg::COLOR_HUE_RANGE, cfg::COLOR_SAT_RANGE});
@@ -566,7 +568,8 @@ void opcontrol() {
       const auto& t = diningAuto.telemetry();
       if (t.state == AutoState::DONE) say("Auto done");
       else if (std::strcmp(t.abortReason, "driver cancelled") != 0) { say("Auto stopped"); warn(t.abortReason, 5000); }
-      armJ.setTarget(armDeg); setFj(fjGroundDeg);
+      if (t.state == AutoState::DONE) { armJ.setTarget(cfg::ARM_AUTO_CARRY_DEG); setFj(cfg::FJ_LEVEL_DEG); }  // backed out: lift clear
+      else { armJ.setTarget(armDeg); setFj(fjGroundDeg); }
     }
     autoWasRunning = diningAuto.running();
     runArm(armIn, fjIn, dt);
@@ -579,7 +582,7 @@ void opcontrol() {
       pros::screen::print(pros::E_TEXT_MEDIUM, 3, "arm %6.1f->%6.1f %s  fj %6.1f->%6.1f %s   ", armDeg, armJ.target,
                           armPotOk ? (armJ.faulted ? "RUN!" : "") : "POT!", fjGroundDeg, fjGroundTarget, fjPotOk ? (fjJ.faulted ? "RUN!" : "") : "POT!");
       pros::screen::print(pros::E_TEXT_MEDIUM, 4, "cam check: %-40s", cc != CC::OFF ? "running" : ccMsg);
-      pros::screen::print(pros::E_TEXT_MEDIUM, 5, "decal %d/4 squares  baseline %s  colours %s   ", ccSquares,
+      pros::screen::print(pros::E_TEXT_MEDIUM, 5, "markers %d/%d blocks  baseline %s  colours %s   ", ccSquares, cfg::CAM_SIDE > 0 ? cfg::N_MARKERS_LEFT_CAM : cfg::N_MARKERS_RIGHT_CAM,
                           haveDecalBaseline() ? "set" : "NOT SET", colorsOn ? "ON" : "off");
       pros::screen::print(pros::E_TEXT_MEDIUM, 6, "claw cmd %4d rc %d err %d  log %s   ", servoLastCmd,
                           servoLastRc == PROS_ERR ? -1 : servoLastRc, servoLastErr, logFile ? "ON" : "off");

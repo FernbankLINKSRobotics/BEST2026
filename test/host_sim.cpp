@@ -8,7 +8,7 @@
 //         ./host_sim mc 300 0 0.03    -> motion model fitted to within +/-3% (after Exercise E5)
 //         ./host_sim mc 300 0 0.15 22 30 1 -> camera at 22 in, 30 deg pitch, IR encoders ON
 //         ./host_sim mc 300 0 0.15 18 50 0 1 -> table-edge whisker ON (no encoders)
-//         ./host_sim mc 300 2 0.15 0 25 1 0 1 0 -3 -> mount bumped +2 pitch / -3 yaw, decal self-check ON
+//         ./host_sim mc 300 2 0.15 0 25 1 0 1 0 -3 -> mount bumped +2 pitch / -3 yaw, arm-marker self-check ON
 //                                                    (camH 0 = lens height from the mount model)
 // args: mode n pitchErr kvSpread camH(0=mount) pitchDeg enc(0/1/2) whisker(0/1) decal(0/1) (unused) yawErr [yawDeg]
 //
@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
   const int    encMode   = argc > 7 ? std::atoi(argv[7]) : 0;     // 0 none, 1 both wheels, 2 LEFT only
   const bool   useEnc    = encMode != 0;
   const bool   useWhisk  = argc > 8 ? std::atoi(argv[8]) != 0 : false;
-  const bool   useRef    = argc > 9 ? std::atoi(argv[9]) != 0 : false;   // forearm decal self-check at the start
+  const bool   useRef    = argc > 9 ? std::atoi(argv[9]) != 0 : false;   // arm-marker self-check at the start
   const double yawBias   = argc > 11 ? std::atof(argv[11]) : 0.0;        // camera yaw bump [deg]
   const double yawMag    = argc > 12 ? std::atof(argv[12]) : std::fabs(camYawDeg(cfg::CAM_SIDE));  // inward yaw [deg]
   const bool trace = std::strcmp(mode, "trace") == 0;
@@ -61,18 +61,19 @@ int main(int argc, char** argv) {
 
   CameraModel camModel = cameraFromConfig(cfg::CAM_SIDE, camPitch, -cfg::CAM_SIDE * yawMag);
   if (camH > 0) camModel.height = camH;
-  std::printf("camera: lens X %.2f Y %+.2f Z %.2f, pitch %.1f down, yaw %+.1f | pitch err %+.1f yaw err %+.1f | decal %s\n",
+  std::printf("camera: lens X %.2f Y %+.2f Z %.2f, pitch %.1f down, yaw %+.1f | pitch err %+.1f yaw err %+.1f | markers %s\n",
               camModel.xoff, camModel.yoff, camModel.height, rad2deg(camModel.pitch), rad2deg(camModel.yaw), pitchBias, yawBias,
               useRef ? "ON" : "off");
-  // decal baseline: arm at CHECK, nominal camera (= right after calibration)
+  // marker baseline: arm at CHECK, nominal camera (= right after auto-calibration)
   const int side = cfg::CAM_SIDE;
-  double decP[4][3], refDU[4], refDV[4]; bool refOk = true;
-  for (int k = 0; k < 4; ++k) {
-    decalSquarePos(cfg::ARM_CAMCHECK_DEG, side, k, decP[k]);
-    Pixel q; if (!pointToPixel(camModel, decP[k][0], decP[k][1], decP[k][2], q) || !inImage(q, 320, 240, 3)) refOk = false;
-    refDU[k] = q.u; refDV[k] = q.v;
+  int nMk; const ArmMarker* mk = markerSet(side, nMk);
+  double refDU[MAXM] = {0}, refDV[MAXM] = {0}; int nRef = 0;
+  for (int k = 0; k < nMk; ++k) {
+    Pixel q; if (!markerPixel(camModel, cfg::ARM_CAMCHECK_DEG, mk[k], q) || !inImage(q, 320, 240, 12)) continue;
+    refDU[k] = q.u; refDV[k] = q.v; ++nRef;
   }
-  if (useRef && !refOk) std::printf("decal not in view of the nominal camera at CHECK!\n");
+  const bool refOk = nRef >= cfg::MARK_MIN_SOLVE;
+  if (useRef && !refOk) std::printf("arm markers not in view of the nominal camera at CHECK!\n");
   double sumAbsDP = 0, sumAbsDY = 0;
   int success = 0;
   const int runs = trace ? 1 : n;
@@ -88,20 +89,19 @@ int main(int argc, char** argv) {
     // doorway (x = 54), facing -Y (into the room). Plate front edge ~ at the line.
     Truth tr{54.0 + 2.0 * N(rng), 66.0 + cfg::PLACE_X_IN + 5.5, deg2rad(-90 + 3.0 * N(rng)), 0, 0};
 
-    // ---- self-check before the run: decal at CHECK, CAMCHECK_FRAMES frames, 1 px noise ----
+    // ---- self-check before the run: arm markers at CHECK, CAMCHECK_FRAMES frames, 1 px noise ----
     CameraModel camMount = camModel; camMount.pitch += deg2rad(pitchBias); camMount.yaw += deg2rad(yawBias);
     double dm[3] = {0, 0, 0};
     if (useRef && refOk) {
       double acc[3] = {0, 0, 0}; int good = 0;
       for (int fr = 0; fr < cfg::CAMCHECK_FRAMES; ++fr) {
-        Blob b[4]; int nb = 0; const int* lay = decalLayout(side);
+        Blob b[MAXM]; int nb = 0;
         const double armTrue = cfg::ARM_CAMCHECK_DEG + 0.3 * N(rng);   // pot reads the arm to ~0.3 deg
-        for (int k = 0; k < 4; ++k) {
-          double p[3]; decalSquarePos(armTrue, side, k, p);
-          Pixel q; if (!pointToPixel(camMount, p[0], p[1], p[2], q)) continue;
-          b[nb++] = {lay[k], std::round(q.u + N(rng)), std::round(q.v + N(rng)), 18, 18};
+        for (int k = 0; k < nMk; ++k) {
+          Pixel q; if (!markerPixel(camMount, armTrue, mk[k], q) || !inImage(q, 320, 240, 8)) continue;
+          b[nb++] = {mk[k].color, std::round(q.u + N(rng)), std::round(q.v + N(rng)), 18, 18};
         }
-        DecalResult R = decalCheck(camModel, side, b, nb, cfg::ARM_CAMCHECK_DEG, true, refDU, refDV, cfg::ARM_CAMCHECK_DEG, cfg::REF_SEARCH_PX);
+        MarkerResult R = markerCheck(camModel, side, b, nb, cfg::ARM_CAMCHECK_DEG, true, refDU, refDV, cfg::ARM_CAMCHECK_DEG);
         if (R.ok) { for (int j = 0; j < 3; ++j) acc[j] += R.d[j]; ++good; }
       }
       if (good) for (int j = 0; j < 3; ++j) dm[j] = acc[j] / good;
@@ -115,7 +115,11 @@ int main(int argc, char** argv) {
     double t = 0, nextFrame = 0, pitchWobble = 0;
     // IR encoder simulation: real wheel travel, a per-run slip bias, edge quantization
     const double slip = 1.0 + 0.03 * N(rng);
-    double distL = 0, distR = 0; long ticksL = 0, ticksR = 0;
+    // Each stripe disc starts at a RANDOM phase (a real disc is never parked exactly on a band edge). Starting both at
+    // 0 made the very first backward step of a pivot count a whole edge at once -> a heading bias -> ~2 in of lateral
+    // error at the plate (the old "open item"). Nov 28 2026.
+    double distL = U(rng) * cfg::ENC_IN_PER_EDGE, distR = U(rng) * cfg::ENC_IN_PER_EDGE;
+    long ticksL = (long)std::floor(distL / cfg::ENC_IN_PER_EDGE), ticksR = (long)std::floor(distR / cfg::ENC_IN_PER_EDGE);
     const double whiskLag = cfg::WHISKER_LAG_IN + 0.08 * N(rng);   // real click point varies a little
     bool whiskOn = false;
     bool placed = false; double placeErr = -1, along = 0, lateral = 0; int placeTimer = 0;

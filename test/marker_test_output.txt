@@ -1,0 +1,86 @@
+camera (tape measure): RIGHT corner, lens X 4.75 Y -7.48 Z 19.45, pitch 48.9 yaw +20.0 roll 90 | box-edge noise 0.7 px
+   arm -20: 10/12 blocks in the picture
+   arm -10: 10/12 blocks in the picture
+   arm  +0: 12/12 blocks in the picture  (box sizes: 21x35 17x30 22x35 19x29 18x15 17x13 16x11 14x9 19x4 18x4 18x4 17x4)
+   arm +10: 12/12 blocks in the picture
+   arm +20: 6/12 blocks in the picture
+   blocks in the picture at CHECK vs the REAL aim (rows pitch down, cols yaw inward):
+          yaw10 yaw15 yaw20 yaw25 yaw30 yaw35 yaw40
+   p40     9/12  11/12  12/12  12/12  12/12  12/12  12/12
+   p43     9/12  11/12  12/12  12/12  12/12  12/12  12/12
+   p46     9/12  11/12  12/12  12/12  12/12  12/12  12/12
+   p49     9/12  11/12  12/12  12/12  12/12  12/12  12/12
+   p52     8/12  11/12  12/12  12/12  12/12  12/12  12/12
+   p55     8/12  11/12  12/12  12/12  12/12  12/12  12/12
+   p58     7/12   9/12  10/12  10/12  10/12  10/12  10/12
+== AUTO-CALIBRATION (poses -10 +0 +10 +20, 30 frames each)
+   tape measure exact            : 40 sightings OK  rms 0.09 px | err P -0.02 Y +0.02 R -0.02 deg, X +0.00 Y -0.01 Z -0.00 in | table pt error 0.00 -> 0.02 in
+   pos off 1.0/0.8/0.6 in, P+3 Y+6: 40 sightings OK  rms 0.08 px | err P -0.01 Y -0.03 R -0.06 deg, X +0.00 Y +0.01 Z -0.01 in | table pt error 1.64 -> 0.02 in
+      solver 1-sigma: P 0.33 Y 0.57 R 0.39 deg, X 0.09 Y 0.08 Z 0.08 in
+   yaw really 30 in (config 20)  : 41 sightings OK  rms 0.09 px | err P +0.05 Y +0.07 R +0.03 deg, X +0.01 Y -0.01 Z +0.01 in | table pt error 5.15 -> 0.02 in
+   pos off 1.5 in, Y+8, R-4      : 41 sightings OK  rms 0.11 px | err P -0.02 Y +0.20 R +0.12 deg, X +0.01 Y -0.04 Z -0.00 in | table pt error 4.51 -> 0.04 in
+   as case 2 + pot LEVEL 1 deg off: 40 sightings OK  rms 0.10 px | err P -0.97 Y -0.65 R -0.78 deg, X -0.15 Y +0.01 Z -0.06 in | table pt error 1.64 -> 0.77 in
+   yaw really 12 in (fewer blocks): 32 sightings OK  rms 0.07 px | err P -0.03 Y -0.05 R -0.00 deg, X -0.01 Y +0.01 Z -0.00 in | table pt error 3.52 -> 0.02 in
+== SELF-CHECK (baseline: 12 blocks at arm -0.0, 20 frames per check)
+   bump dP +0.0 dY +0.0 dR +0.0 -> found -0.01 +0.09 +2.20 (12/12 blocks, 20 fr) | table pt 0.62 -> 0.02 in
+   bump dP +2.0 dY +0.0 dR +0.0 -> found +1.96 -0.01 +1.99 (12/12 blocks, 20 fr) | table pt 2.36 -> 0.06 in
+   bump dP +0.0 dY -3.0 dR +0.0 -> found +0.04 -2.95 +2.12 (12/12 blocks, 20 fr) | table pt 1.69 -> 0.04 in
+   bump dP +2.0 dY -3.0 dR +1.5 -> found +2.02 -3.00 +3.53 (11/12 blocks, 20 fr) | table pt 3.42 -> 0.01 in
+   bump dP -1.5 dY +4.0 dR -1.0 -> found -1.46 +4.04 +1.10 (12/12 blocks, 20 fr) | table pt 1.91 -> 0.04 in
+== camera really on the other corner: 6 blocks fit this corner, 8 fit the other -> sideWarn=1
+   correct corner: 12 fit this corner, 6 the other -> sideWarn=0 (no boxes: 0)
+== pot reads 1.0 deg high (camera untouched) -> self-check reports dPitch -0.51 dYaw -0.14 dRoll +1.60 deg (table pt error 0.55 in)
+-> RIGHT corner: passed
+
+camera (tape measure): LEFT corner, lens X 4.75 Y +7.48 Z 19.45, pitch 48.9 yaw -20.0 roll 90 | box-edge noise 0.7 px
+   arm -20: 6/8 blocks in the picture
+   arm -10: 6/8 blocks in the picture
+   arm  +0: 8/8 blocks in the picture  (box sizes: 22x35 19x29 21x35 17x30 19x4 18x4 18x4 17x4)
+   arm +10: 8/8 blocks in the picture
+   arm +20: 6/8 blocks in the picture
+   blocks in the picture at CHECK vs the REAL aim (rows pitch down, cols yaw inward):
+          yaw10 yaw15 yaw20 yaw25 yaw30 yaw35 yaw40
+   p40     7/8   8/8   8/8   8/8   8/8   8/8   8/8
+   p43     7/8   8/8   8/8   8/8   8/8   8/8   8/8
+   p46     7/8   8/8   8/8   8/8   8/8   8/8   8/8
+   p49     7/8   8/8   8/8   8/8   8/8   8/8   8/8
+   p52     7/8   8/8   8/8   8/8   8/8   8/8   8/8
+   p55     7/8   8/8   8/8   8/8   8/8   8/8   8/8
+   p58     7/8   8/8   8/8   8/8   8/8   8/8   8/8
+== AUTO-CALIBRATION (poses -10 +0 +10 +20, 30 frames each)
+   tape measure exact            : 28 sightings OK  rms 0.09 px | err P +0.11 Y +0.03 R +0.04 deg, X +0.01 Y -0.01 Z +0.02 in | table pt error 0.00 -> 0.08 in
+   pos off 1.0/0.8/0.6 in, P+3 Y+6: 29 sightings OK  rms 0.09 px | err P -0.03 Y +0.10 R +0.07 deg, X -0.02 Y -0.01 Z +0.00 in | table pt error 3.66 -> 0.03 in
+      solver 1-sigma: P 0.53 Y 0.85 R 0.50 deg, X 0.11 Y 0.13 Z 0.10 in
+   yaw really 30 in (config 20)  : 28 sightings OK  rms 0.08 px | err P +0.14 Y +0.18 R +0.09 deg, X +0.02 Y -0.05 Z +0.02 in | table pt error 5.01 -> 0.12 in
+   pos off 1.5 in, Y+8, R-4      : 29 sightings OK  rms 0.08 px | err P -0.00 Y -0.07 R -0.07 deg, X +0.02 Y +0.00 Z -0.01 in | table pt error 4.62 -> 0.01 in
+   as case 2 + pot LEVEL 1 deg off: 29 sightings OK  rms 0.09 px | err P -0.98 Y +0.37 R +0.64 deg, X -0.13 Y +0.04 Z -0.06 in | table pt error 3.66 -> 0.86 in
+   yaw really 12 in (fewer blocks): 26 sightings OK  rms 0.08 px | err P +0.08 Y -0.11 R -0.05 deg, X +0.02 Y +0.02 Z +0.01 in | table pt error 4.13 -> 0.05 in
+== SELF-CHECK (baseline: 8 blocks at arm -0.0, 20 frames per check)
+   bump dP +0.0 dY +0.0 dR +0.0 -> found -0.05 -0.01 +2.04 (8/12 blocks, 20 fr) | table pt 0.47 -> 0.08 in
+   bump dP +2.0 dY +0.0 dR +0.0 -> found +2.01 -0.09 +1.79 (8/12 blocks, 20 fr) | table pt 2.63 -> 0.03 in
+   bump dP +0.0 dY -3.0 dR +0.0 -> found +0.02 -3.01 +1.92 (8/12 blocks, 20 fr) | table pt 1.93 -> 0.03 in
+   bump dP +2.0 dY -3.0 dR +1.5 -> found +1.99 -3.04 +3.46 (8/12 blocks, 20 fr) | table pt 3.49 -> 0.04 in
+   bump dP -1.5 dY +4.0 dR -1.0 -> found -1.47 +3.95 +0.89 (8/12 blocks, 20 fr) | table pt 2.33 -> 0.02 in
+== camera really on the other corner: 5 blocks fit this corner, 12 fit the other -> sideWarn=1
+   correct corner: 8 fit this corner, 6 the other -> sideWarn=0 (no boxes: 0)
+== pot reads 1.0 deg high (camera untouched) -> self-check reports dPitch -0.46 dYaw +0.31 dRoll +2.79 deg (table pt error 0.49 in)
+-> LEFT corner: passed
+
+ALL PASSED
+#### old decals not reported:
+== camera really on the other corner: 3 blocks fit this corner, 4 fit the other -> sideWarn=1
+   correct corner: 8 fit this corner, 3 the other -> sideWarn=0 (no boxes: 0)
+-> RIGHT corner: passed
+== camera really on the other corner: 4 blocks fit this corner, 8 fit the other -> sideWarn=1
+   correct corner: 4 fit this corner, 3 the other -> sideWarn=0 (no boxes: 0)
+-> LEFT corner: passed
+ALL PASSED
+
+hook 4.04 in ahead of / 0.95 in below axle 3, plate hangs 5.39 in, table top 3.625 in
+  level (measured 24.27) arm   +0.0: stem X 24.27  hook Z 11.44  plate bottom Z  6.05  rim top Z  6.80
+  PLATE CARRY (driver)   arm   +0.0: stem X 24.27  hook Z 11.44  plate bottom Z  6.05  rim top Z  6.80
+  AUTO CARRY             arm   -8.2: stem X 24.15  hook Z  9.77  plate bottom Z  4.37  rim top Z  5.12
+  AUTO PLACE             arm  -11.9: stem X 24.02  hook Z  9.02  plate bottom Z  3.63  rim top Z  4.38
+  AUTO RELEASE           arm  -13.9: stem X 23.93  hook Z  8.62  plate bottom Z  3.23  rim top Z  3.98
+  angle for bottom on the table: -11.91 deg (config -11.9)
+ALL PASSED

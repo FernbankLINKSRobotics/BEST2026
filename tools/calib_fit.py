@@ -28,9 +28,9 @@ import numpy as np
 from scipy.optimize import least_squares
 
 QUAD = 4.25          # inches, white inner square
-CAM_X, CAM_Y = 7.87, 6.14  # lens position in robot frame (riser mount, LEFT corner, pitch 45, yaw -20; RIGHT: Y -6.14) -- MEASURE
+CAM_X, CAM_Y = 4.75, -7.48  # lens (Nov 28 tape measure, RIGHT corner) -- better: the CAL_X_IN / CAL_Y_IN from camera_test A
 CAM_ROLL_DEG = 90.0        # 90 = sensor sideways (portrait), 0 = landscape; try -90 if the fit is poor
-CAM_HEIGHT_MEASURED = 20.28 # lens center above floor (riser rim 18.9 in, pitch 45) -- from a tape measure
+CAM_HEIGHT_MEASURED = 19.45 # lens above the floor (49.4 cm tape measure) -- better: CAL_Z_IN from camera_test A
 CY_FIXED = 120.0            # image center row
 
 
