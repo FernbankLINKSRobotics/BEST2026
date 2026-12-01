@@ -35,4 +35,12 @@ Laptop (no robot):
 Sim (Nov 11, pitch 45): nominal 266/300; +2 pitch / -3 yaw bump 43/300 uncorrected -> 278/300 with the self-check.
 Open item: placed runs show a ~0.65 in mean LATERAL bias in the sim (not from the camera check) -- to investigate.
 
-AI-drafted starter code by Claude
+AI-drafted starter code: disclose and cite per the 2026 Engineering Notebook rules.
+
+MANUAL + OPTIONAL CAMERA VERSION (Nov 13 2026): src/main.cpp uses the 4 MC55 motors, the claw servo and the AI Vision
+sensor IF it is plugged in (checked every 0.5 s). No pots, IR encoders or switches. Nothing moves at startup.
+Map: left stick full-speed arcade, right stick 1/2 speed, L1/L2 arm, R1/R2 FlapJack, D-pad claw (LEFT open, RIGHT
+closed, UP finger up, DOWN finger down), Y+Dleft / Y+Dright start the Dining Room auto (needs the camera), A/B/X unused.
+Before the auto, set the arm to the carry pose BY HAND (no pot). The place step is timed: tune PLACE_* in main.cpp.
+Sim, camera only (no encoders): ./host_sim mc 300 0 0.15 0 45 0 -> 228/300 (vs 266/300 with both encoders).
+The full program (pots, encoders, macros, self-check) is saved in full_version_backup/main.cpp.
