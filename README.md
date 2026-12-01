@@ -1,3 +1,5 @@
+# Warning: This is the sensorless version of the BEST2026 robot code. README has not yet been updated as such.
+
 # links_vision -- LINKS BEST Team 701 match program (PROS 4): controls v2 + Dining Room auto + camera self-check
 
 1. `pros c new links_vision` (PROS 4 kernel), copy `include/tracker/` into the project's `include/`, replace `src/main.cpp`.
