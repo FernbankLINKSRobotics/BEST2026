@@ -1,6 +1,8 @@
-# links_vision v5 (Nov 28 2026) -- LINKS BEST Team 701 match program (PROS 4): controls v2 + Dining Room auto + arm-marker camera auto-calibration
+# links_vision v5j (Nov 28 2026) -- LINKS BEST Team 701 match program (PROS 4): controls v2 + Dining Room auto + arm-marker camera auto-calibration
 
 1. `pros c new links_vision` (PROS 4 kernel), copy `include/tracker/` into the project's `include/`, replace `src/main.cpp`.
+   src/main.cpp = the FULL program (v5e): arm + FlapJack pots, both IR encoders, AI Vision camera, driver macros,
+   arm-marker self-check, Dining Room auto. manual_version/main.cpp = the stripped fallback (no pots / encoders).
 2. Edit `include/tracker/config.hpp` (ports, camera tape measure, presets marked TEACH, claw positions).
 3. `pros mu`. Day-1 order: MC55 drive test -> ir_test -> pot_test (LEVEL, signs, presets) -> print + glue markers -> camera_test (A).
 
@@ -14,8 +16,9 @@ Changed from the old code: B no longer abandons (any new press does); X calibrat
 
 CAMERA (Nov 28 2026): RIGHT front corner (CAM_SIDE -1). Tape measure from the front-middle of the base plate:
 lens 49.4 cm up (19.45 in), 108 mm behind the base front edge (X 4.75 in ahead of the drive axle), 19 cm off centre
-(Y -7.48 in), pitch 48.9 down, roll 90 (portrait). YAW NOT MEASURED: config keeps 20 inward. The CAD study needs
->= ~20 deg inward for all markers at the check pose; aim 20-30 inward. Auto-calibration finds the real numbers.
+(Y -7.48 in), pitch 48.9 down, roll 90 (portrait). YAW: AIM 30 deg INWARD (config +/-30). 20 shows all markers too
+but has only ~5 deg of margin before blocks drop out (15 loses them); sim 285/300 at 20 vs 295/300 at 30, and with a
+camera knocked 3 deg outward + self-check 262 vs 292. Auto-calibration measures the real yaw either way.
 
 ARM (Arm.stl): axle 2 (pivot) X 8.48 Z 12.39 in, forearm 11.75 in, two 1/2 in plates (inner faces +/-2.875, outer
 +/-3.375), 1/2 in brace between them (s 4.22-9.23 in from axle 2, top face 0.25 in above the axle line).
@@ -28,6 +31,28 @@ PLACE_X_IN 24.0, PLATE_CARRY_Z_IN 5.125 (rim top). PLACE SEQUENCE CHANGED (both 
 open the hook -> lower the fork off the cap -> BACK OUT (slot is open at the front) -> only then lift. The old
 "lift, then back out" would have picked the plate up again. MEASURE: PLATE_HOOK_Y_IN (stem sideways, CAD fork centre
 is +0.29 in), PLATE_RIM_H_IN, fork drop.
+
+BENCH TESTS (v5j): pot_test v5 and ir_test v5 now build from THIS include/tracker/ (same config.hpp, same code paths).
+IR: the edge counting moved to tracker/ir_counter.hpp (digital or analog receiver, config.hpp IR_ANALOG, 2-sample
+debounce); the match program and ir_test both use it. Laptop: test/ir_counter_test.cpp.
+
+AI VISION COLOURS (v5h): the sensor does not keep VEXcode's training -- each program sends its own colours at start-up.
+Ours were the print's hex values (never seen exactly under real light), and the match program only sent them when
+USE_DECAL_REF was true. Now: config.hpp VISION_COLORS holds r, g, b, hue range, saturation range PER colour (copy them
+from the old VEXcode project's generated "aivision::colordesc" lines, or teach in the AI Vision Utility); the match
+program always loads them and prints VISCOLOR lines (read back from the sensor); camera_test prints what the sensor held
+BEFORE it started (run the old VEXcode program first, no power cycle -> may show VEXcode's trained values) and what it
+loaded, and in colour view (RIGHT) UP/DOWN change the hue range and X the saturation range live, printing rows to paste.
+
+POTENTIOMETERS (pot_test after tightening, Nov 28 2026, set 2) -- raw -> degrees through measured tables (config.hpp):
+  ARM: up 1170 = +90, level 2713.5 = 0, full bottom 4078 = -75.5. Back limit raw 15 = +157.3 (stow 25 = +156.8),
+  bottom limit 4076, start 493 = +129.5. GEAR PLAY 2660..2727 at level = ~3.9 deg: preload the pot gear (rubber band).
+  FLAPJACK (reads the ground angle): with the arm level down 338 = -90, level 1770 = 0, up 3269.5 = +90. The same fork
+  angle reads higher as the arm rises (level: 1724 bottom / 1770 level / 1904 up; plumb: 3269.5 / 3421.5 up / 3476.5
+  back) -> an arm-dependent shift (FJ_SHIFT_*) is removed first; all 7 known points come out within 0.6 deg.
+  FlapJack stops at four arm positions (back / up / level / bottom, FJ_LIM_*), 4 deg margin, pot kept inside 13..4080.
+  *_RAW_SHIFT re-zeroes a slipped pot from one new LEVEL reading. Check: test/pot_check.cpp.
+  PROGRAM START: GO_TO_START_ON_RUN = false (default) -> nothing powered until L1/L2/R1/R2, a macro or the auto.
 
 ARM MARKERS (all in the 4 hub-confirmed colours -- no new colours needed). RIGHT camera: 12 blocks, LEFT camera: 8.
   * OLD forearm decals (kept, already glued): ASSUMED on the plates' OUTER faces, centre 9.0 in from axle 2, centred
@@ -66,6 +91,8 @@ right-hand pivot -> the lateral bias (-0.65 in before, -2 in with the plate at 2
 Laptop (no robot):
     cd test && g++ -std=c++17 -O2 -I../include marker_test.cpp -o marker_test && ./marker_test [px noise] [1=old unseen]   # both corners
     g++ -std=c++17 -O2 -I../include plate_test.cpp -o plate_test && ./plate_test
+    g++ -std=c++17 -O2 -I../include pot_check.cpp -o pot_check && ./pot_check
+    g++ -std=c++17 -O2 -I../include ir_counter_test.cpp -o ir_counter_test && ./ir_counter_test
     g++ -std=c++17 -O2 -I../include host_sim.cpp -o host_sim
     ./host_sim mc 300 0 0.15 0 48.9 1                # nominal, both IR encoders
     ./host_sim mc 300 2 0.15 0 48.9 1 0 0 0 -3       # camera bumped +2 pitch / -3 yaw, NO self-check
@@ -78,10 +105,11 @@ left encoder only 241, no encoders 187; bumped camera 11/300 -> 262/300 with the
 
 AI-drafted starter code: disclose and cite per the 2026 Engineering Notebook rules.
 
-MANUAL + OPTIONAL CAMERA VERSION (Nov 13 2026): src/main.cpp uses the 4 MC55 motors, the claw servo and the AI Vision
+MANUAL + OPTIONAL CAMERA VERSION (Nov 13 2026, fallback only): manual_version/main.cpp uses the 4 MC55 motors, the claw servo and the AI Vision
 sensor IF it is plugged in (checked every 0.5 s). No pots, IR encoders or switches. Nothing moves at startup.
 Map: left stick full-speed arcade, right stick 1/2 speed, L1/L2 arm, R1/R2 FlapJack, D-pad claw (LEFT open, RIGHT
 closed, UP finger up, DOWN finger down), Y+Dleft / Y+Dright start the Dining Room auto (needs the camera), A/B/X unused.
 Before the auto, set the arm to the carry pose BY HAND (no pot). The place step is timed: tune PLACE_* in main.cpp.
 Sim, camera only (no encoders): ./host_sim mc 300 0 0.15 0 45 0 -> 228/300 (vs 266/300 with both encoders).
-The full program (pots, encoders, macros, self-check) is saved in full_version_backup/main.cpp.
+Since v5e the full program (pots, encoders, macros, self-check) is src/main.cpp; to run the fallback, copy
+manual_version/main.cpp over src/main.cpp.

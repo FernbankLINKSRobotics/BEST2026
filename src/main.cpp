@@ -1,4 +1,4 @@
-// main.cpp -- LINKS 701 robot program (PROS 4): driver controls v2 + Dining Room auto + camera self-check.
+// main.cpp -- LINKS 701 FULL robot program (PROS 4, v5e: pots + IR encoders + camera): driver controls v2 + Dining Room auto + camera self-check.
 // Controls follow Best_2026_Controller_Controls_v2.xlsx (the controls group's sheet). Summary:
 //   Left stick   : full-speed one-stick arcade (has priority)   Right stick : ~1/2-speed arcade
 //   L1 / L2      : arm up / down (holds)                         R1 / R2     : FlapJack tip up / down (holds)
@@ -24,6 +24,7 @@
 #include "tracker/dining_auto.hpp"
 #include "tracker/arm_control.hpp"
 #include "tracker/color_ref.hpp"
+#include "tracker/ir_counter.hpp"
 
 using namespace trk;
 
@@ -110,19 +111,16 @@ static void driverDrive() {
 
 // ------------------------------ IR wheel encoders ------------------------------
 // One BEST IR sensor per drive wheel, looking at the printed stripe decal. Single channel, so direction
-// comes from the sign of the last command. ASSUMES a digital output (bench-test with ir_test first).
+// comes from the sign of the last command. Digital or analog receiver per config.hpp IR_ANALOG -- the counting
+// itself is tracker/ir_counter.hpp, the same code ir_test runs (bench-test with ir_test first).
 class IrWheelCounter {
  public:
-  explicit IrWheelCounter(char port) : in_(port) {}
-  void poll(int dirSign) {
-    const bool s = in_.get_value() != 0;
-    if (s != last_) { count_ += (dirSign >= 0) ? 1 : -1; last_ = s; }
-  }
-  long count() const { return count_; }
+  explicit IrWheelCounter(char port) : in_(port, cfg::IR_ANALOG ? pros::E_ADI_ANALOG_IN : pros::E_ADI_DIGITAL_IN) {}
+  void poll(int dirSign) { ec_.feed(in_.get_value(), dirSign); }
+  long count() const { return ec_.count; }
  private:
-  pros::adi::DigitalIn in_;
-  bool last_ = false;
-  volatile long count_ = 0;
+  pros::adi::Port in_;
+  EdgeCounter ec_;
 };
 static IrWheelCounter* encLeft = nullptr;
 static IrWheelCounter* encRight = nullptr;
@@ -243,21 +241,41 @@ static int sysidStep(bool newFrame, const std::vector<RawTag>& tags, const Camer
 // ------------------------------ arm + FlapJack (pots on axles 2 and 3) ------------------------------
 static arm::Joint armJ{cfg::ARM_KP, cfg::ARM_KD, cfg::ARM_KG, cfg::ARM_MAX_MV, cfg::ARM_MIN_DEG, cfg::ARM_MAX_DEG, cfg::ARM_TOL_DEG};
 static arm::Joint fjJ{cfg::FJ_KP, cfg::FJ_KD, cfg::FJ_KG, cfg::FJ_MAX_MV, cfg::FJ_MIN_DEG - 360, cfg::FJ_MAX_DEG + 360, cfg::FJ_TOL_DEG};
-static double armDeg = 0, fjGroundDeg = 0, fjRelDeg = 0, fjGroundTarget = 0;
+static double armDeg = 0, fjGroundDeg = 0, fjPotDeg = 0, fjGroundTarget = 0, fjLo = -90, fjHi = 90;
 static bool armPotOk = false, fjPotOk = false, armInit = false;
+static int armRaw = 2048, fjRaw = 2048;
+// GO_TO_START_ON_RUN = false: both joints stay unpowered (brake mode) until the driver / a macro / the auto wakes
+// them; while idle their targets follow the current position, so waking = "hold where it is".
+static bool jointsIdle = !cfg::GO_TO_START_ON_RUN;
+static void wakeJoints() { jointsIdle = false; }
 
 static void readArm() {
   const int ra = armPot.get_value(), rf = fjPot.get_value();
+  armRaw = ra; fjRaw = rf;
   armPotOk = cfg::USE_ARM_POT && arm::potOk(ra);
   fjPotOk = cfg::USE_FJ_POT && arm::potOk(rf);
-  armDeg = arm::potDeg(ra, cfg::ARM_RAW_AT_LEVEL, cfg::ARM_SIGN);
-  fjRelDeg = arm::potDeg(rf, cfg::FJ_RAW_AT_LEVEL, cfg::FJ_SIGN);
-  fjGroundDeg = cfg::FJ_POT_RELATIVE_TO_ARM ? fjRelDeg + armDeg : fjRelDeg;
-  if (!armInit) { armJ.setTarget(armDeg); fjGroundTarget = fjGroundDeg; armInit = true; }   // no jump at enable
+  armDeg = arm::armDegFromRaw(ra);
+  fjPotDeg = arm::fjPotDegFromRaw(rf);
+  fjGroundDeg = arm::fjGroundFromRaw(rf, armDeg);
+  arm::fjGroundLimits(armDeg, fjLo, fjHi);
+  if (!armInit) {
+    armInit = true;
+    if (cfg::GO_TO_START_ON_RUN) {        // drive to the start position (inside the 24 in cube)
+      armJ.setTarget(cfg::ARM_START_DEG);
+      fjGroundTarget = arm::fjGroundFromRaw(cfg::FJ_RAW_START, cfg::ARM_START_DEG);
+    } else { armJ.setTarget(armDeg); fjGroundTarget = fjGroundDeg; }
+  }
+  if (jointsIdle) { armJ.setTarget(armDeg); fjGroundTarget = fjGroundDeg; }   // idle: targets follow the joints
 }
 static void setFj(double g) { fjGroundTarget = std::fmin(cfg::FJ_MAX_DEG, std::fmax(cfg::FJ_MIN_DEG, g)); }
 // armIn / fjIn: -1, 0, +1 = manual rate input (driver), 0 in auto.
 static void runArm(int armIn, int fjIn, double dt) {
+  if (armIn || fjIn) wakeJoints();
+  if (jointsIdle) {                       // nothing moves until something asks
+    armJ.reset(); fjJ.reset();
+    armMotor.move_voltage(0); flapjackMotor.move_voltage(0);
+    return;
+  }
   int armMv, fjMv;
   if (armPotOk) {
     if (armIn) armJ.setTarget(armJ.target + armIn * cfg::ARM_RATE_DPS * dt);
@@ -267,13 +285,21 @@ static void runArm(int armIn, int fjIn, double dt) {
   }
   if (fjPotOk) {
     if (fjIn) setFj(fjGroundTarget + fjIn * cfg::FJ_RATE_DPS * dt);
-    const double relTarget = (cfg::FJ_AUTO_LEVEL && cfg::FJ_POT_RELATIVE_TO_ARM) ? fjGroundTarget - armDeg
-                           : (cfg::FJ_POT_RELATIVE_TO_ARM ? fjGroundTarget - armJ.target : fjGroundTarget);
-    fjJ.setTarget(relTarget);
-    fjMv = fjJ.output(fjRelDeg, dt, fjGroundDeg);
+    // the FlapJack target as a GROUND angle, kept inside the stops for where the arm is now
+    const double g = std::fmin(fjHi, std::fmax(fjLo, fjGroundTarget));
+    if (cfg::FJ_POT_RELATIVE_TO_ARM) {    // old option: control the angle relative to the arm
+      fjJ.setTarget(cfg::FJ_AUTO_LEVEL ? g - armDeg : g - armJ.target);
+      fjMv = fjJ.output(fjPotDeg, dt, fjGroundDeg);
+    } else {                              // this robot: the pot reads the ground angle -> control it directly
+      fjJ.setTarget(g);
+      fjMv = fjJ.output(fjGroundDeg, dt, fjGroundDeg);
+    }
   } else {
     fjJ.reset(); fjMv = fjIn * cfg::FLAPJACK_MV;
   }
+  // a pot pinned at its end (10 / 4095) no longer tracks the joint: never push further that way
+  if (armPotOk) armMv = arm::blockPinnedEnd(armMv, armRaw, false);   // arm: raw FALLS as the arm rises
+  if (fjPotOk) fjMv = arm::blockPinnedEnd(fjMv, fjRaw, true);        // FlapJack: raw RISES as the tip rises
   armMotor.move_voltage(armMv);
   flapjackMotor.move_voltage(fjMv);
 }
@@ -292,6 +318,7 @@ static const Macro* const ARM_SETPOINTS[] = {&M_STOW, &M_PLATE_CARRY, &M_PLATE_C
 static bool macroActive = false, stowing = false;
 
 static void runMacro(const Macro& m) {
+  wakeJoints();
   armJ.setTarget(m.arm);
   setFj(m.fj);
   if (m.claw != NO_CLAW) claw(m.claw);
@@ -306,6 +333,7 @@ static void stepArmSetpoint(int dir) {          // +1 = next above, -1 = next be
     if (d >= cfg::SETPOINT_MIN_STEP_DEG && (!best || d < (best->arm - armDeg) * dir)) best = m;
   }
   if (!best) { warn(dir > 0 ? "No setpoint above" : "No setpoint below"); return; }
+  wakeJoints();
   armJ.setTarget(best->arm); macroActive = true; stowing = false; say(best->name);
 }
 static void stepFjSetpoint(int dir) {
@@ -316,6 +344,7 @@ static void stepFjSetpoint(int dir) {
     if (d >= cfg::SETPOINT_MIN_STEP_DEG && (std::isnan(best) || d < (best - fjGroundDeg) * dir)) best = s;
   }
   if (std::isnan(best)) { warn(dir > 0 ? "FJ at top" : "FJ at bottom"); return; }
+  wakeJoints();
   setFj(best); macroActive = true; stowing = false;
 }
 
@@ -341,6 +370,7 @@ static void startAutoNow(int dir) {
 }
 static void ccStop() { cc = CC::OFF; setColorDetection(false); }
 static void requestAuto(int dir) {              // Y + Dleft / Dright
+  wakeJoints();
   autoStartMs = pros::millis();
   if (cfg::USE_DECAL_REF && cfg::SELFCHECK_ON_START && armPotOk && haveDecalBaseline()) {
     cc = CC::ABOVE; ccDir = dir; ccN = 0; ccT0 = pros::millis(); ccAcc[0] = ccAcc[1] = ccAcc[2] = 0;
@@ -431,10 +461,14 @@ void initialize() {
   vision.reset();
   vision.enable_detection_types(pros::AivisionModeType::tags);
   vision.set_tag_family(pros::AivisionTagFamily::tag_21H7);   // Circle21h7 (Rule 3.3.2.2.A.B)
-  if (cfg::USE_DECAL_REF)                                      // the 4 printed marker colours (ids 1..4)
-    for (int i = 0; i < 4; ++i)
-      vision.set_color({(std::uint8_t)(i + 1), cfg::COLOR_RGB[i][0], cfg::COLOR_RGB[i][1], cfg::COLOR_RGB[i][2],
-                        cfg::COLOR_HUE_RANGE, cfg::COLOR_SAT_RANGE});
+  // the 4 marker colours (ids 1..4) are always loaded; colour DETECTION is only switched on for the self-check
+  for (int i = 0; i < 4; ++i) {
+    const auto& c = cfg::VISION_COLORS[i];
+    vision.set_color({(std::uint8_t)(i + 1), c.r, c.g, c.b, c.hue_range, c.sat_range});
+    const auto back = vision.get_color(i + 1);   // read back: what the sensor really holds
+    std::printf("VISCOLOR,%d,rgb=%d,%d,%d,hue=%.1f,sat=%.2f\n", i + 1, back.red, back.green, back.blue, back.hue_range,
+                back.saturation_range);
+  }
   leftDrive.set_brake_mode(pros::E_MOTOR_BRAKE_COAST);         // MC55: coast or brake only
   rightDrive.set_brake_mode(pros::E_MOTOR_BRAKE_COAST);
   armMotor.set_brake_mode(pros::E_MOTOR_BRAKE_BRAKE);
@@ -580,7 +614,8 @@ void opcontrol() {
       const auto& t = diningAuto.telemetry();
       pros::screen::print(pros::E_TEXT_MEDIUM, 2, "state %-9s sig %5.2f  ex %6.1f ey %6.1f tags %d   ", stateName(t.state), t.sigma, t.ex, t.ey, (int)tags.size());
       pros::screen::print(pros::E_TEXT_MEDIUM, 3, "arm %6.1f->%6.1f %s  fj %6.1f->%6.1f %s   ", armDeg, armJ.target,
-                          armPotOk ? (armJ.faulted ? "RUN!" : "") : "POT!", fjGroundDeg, fjGroundTarget, fjPotOk ? (fjJ.faulted ? "RUN!" : "") : "POT!");
+                          armPotOk ? (armJ.faulted ? "RUN!" : (arm::potAtEnd(armRaw) ? "END" : "")) : "POT!", fjGroundDeg, fjGroundTarget,
+                          fjPotOk ? (fjJ.faulted ? "RUN!" : (arm::potAtEnd(fjRaw) ? "END" : "")) : "POT!");
       pros::screen::print(pros::E_TEXT_MEDIUM, 4, "cam check: %-40s", cc != CC::OFF ? "running" : ccMsg);
       pros::screen::print(pros::E_TEXT_MEDIUM, 5, "markers %d/%d blocks  baseline %s  colours %s   ", ccSquares, cfg::CAM_SIDE > 0 ? cfg::N_MARKERS_LEFT_CAM : cfg::N_MARKERS_RIGHT_CAM,
                           haveDecalBaseline() ? "set" : "NOT SET", colorsOn ? "ON" : "off");

@@ -51,20 +51,76 @@ constexpr int    STOW_HOLD_MS      = 500;   // all five stow buttons held this l
 constexpr int    AUTO_CANCEL_GRACE_MS = 1000;   // new presses are ignored for this long after the auto starts
 constexpr double FJ_SETPOINTS_DEG[7] = {-90, -45, -15, 0, 15, 45, 90};   // B+R1/R2 (angle to the ground)
 
-// ---------------- ARM + FLAPJACK POTENTIOMETERS (teach these with the pot_test program) ----------------
-// Kit pot: 16 kOhm linear, 300 deg -> 0..4095 counts. 1:1 gearing, so pot angle = axle angle.
+// ---------------- ARM + FLAPJACK POTENTIOMETERS (pot_test readings AFTER TIGHTENING, Nov 28 2026, set 2) ----------------
+// Raw -> degrees is a PIECEWISE-LINEAR table through measured points (arm ~17.2 counts/deg above level, ~18.1 below;
+// FlapJack ~16.7 above level, ~15.9 below). Points sorted by RAW (ascending); beyond the ends the end segments extend.
+// GEAR PLAY: at arm level the arm pot can be moved 2660..2727 (67 counts = ~3.9 deg!) without the arm moving, the
+// FlapJack pot ~16 counts (~1 deg). The reading then depends on which way the joint last moved. Best fix is
+// mechanical: preload each pot gear one way (rubber band / spring) so the play is always taken up the same way.
+// In code: CAMCHECK and the auto-cal poses are always approached from ABOVE for the same reason.
+// SLIPPED POT? Measure only the LEVEL reading again and put (new - old) in *_RAW_SHIFT: every table below moves with it.
 constexpr bool USE_ARM_POT = true;
 constexpr bool USE_FJ_POT  = true;     // the Consumable Kit lists ONE pot -- confirm a second is allowed
-constexpr bool FJ_POT_RELATIVE_TO_ARM = true;   // true: axle-3 pot body rides on the arm
-constexpr int  ARM_RAW_AT_LEVEL  = 2048; // raw reading with the arm straight forward and level   (TEACH)
-constexpr int  ARM_SIGN          = 1;    // +1 if raising the arm INCREASES the raw value, else -1 (TEACH)
-constexpr int  FJ_RAW_AT_LEVEL   = 2048; // raw reading with the arm level AND the fork level       (TEACH)
-constexpr int  FJ_SIGN           = 1;    // +1 if raising the fork tip INCREASES the raw value      (TEACH)
+constexpr double ARM_RAW_SHIFT = 0.0;  // re-zero after a slip: (new level reading) - 2713.5
+constexpr double FJ_RAW_SHIFT  = 0.0;  // re-zero after a slip: (new level reading, arm level) - 1770
+constexpr int    ARM_CAL_N = 3;
+constexpr double ARM_CAL_RAW[ARM_CAL_N] = {1170.0, 2713.5, 4078.0};   // arm straight UP | LEVEL | full bottom
+constexpr double ARM_CAL_DEG[ARM_CAL_N] = {90.0,   0.0,    -75.5};    //   (raising the arm LOWERS the raw value;
+                                                                      //    -75.5 = CAD angle with the fork on the floor)
+// The FlapJack pot reads the fork's angle to the GROUND (it does not follow the arm). Measured with the ARM LEVEL:
+constexpr int    FJ_CAL_N = 3;
+constexpr double FJ_CAL_RAW[FJ_CAL_N] = {338.0, 1770.0, 3269.5};      // fork straight DOWN | LEVEL | straight UP
+constexpr double FJ_CAL_DEG[FJ_CAL_N] = {-90.0, 0.0,    90.0};        //   (raising the fork tip RAISES the raw value)
+constexpr bool   FJ_POT_RELATIVE_TO_ARM = false;   // false: pot = ground angle (measured). true = old assumption.
+// The same fork angle reads a little higher the higher the arm is (fork level: 1724 at arm bottom, 1770 level,
+// 1904 arm up; fork straight up: 3269.5 level, 3421.5 arm up, 3476.5 arm full back). That SHIFT (counts) is taken
+// off before the table above is used, blended by arm position:
+constexpr int    FJ_SHIFT_N = 4;
+constexpr double FJ_SHIFT_ARM_RAW[FJ_SHIFT_N] = {15.0,  1170.0, 2713.5, 4078.0};   // arm full back | up | level | bottom
+constexpr double FJ_SHIFT_COUNTS[FJ_SHIFT_N]  = {198.0, 143.0,  0.0,    -46.0};    // back: fork-up shift 207 - 9;
+                                                                                   // up: level 134 / fork-up 152 avg
+// The pots read 10 .. 4095 end to end. At either end the reading STOPS changing, so the angle beyond it is unknown:
+// the code never pushes a joint further into a pinned end (POT_END_COUNTS from it).
+constexpr int    POT_RAW_MIN = 10, POT_RAW_MAX = 4095;
+constexpr int    POT_END_COUNTS = 3;          // within this of an end = "pinned"
+// Pot health: a connected pot never reads below 10, so < POT_FAULT_LO = unplugged / broken wire. (4095 can be a real
+// position, so the top end cannot be used as a fault.)
+constexpr int    POT_FAULT_LO = 5, POT_FAULT_HI = 4095;
+// NOTE: the arm uses raw 15 .. 4078 of the pot's 10 .. 4095 -- almost all of it. Re-check after any rebuild.
+// ARM limits, in raw counts (converted below). Stow = all the way back.
+constexpr int    ARM_RAW_LIMIT_BACK = 15;     // full back (~157.3 deg) -- 5 counts from the pot end
+constexpr int    ARM_RAW_STOW       = 25;     // stow target: just short of that stop
+constexpr int    ARM_RAW_LIMIT_DOWN = 4076;   // full bottom reads 4078 (-75.5 deg): stop 2 counts short of it
+constexpr int    ARM_RAW_START      = 493;    // start position in the 24 in cube (~129.5 deg)
+// FLAPJACK stops depend on where the arm is (the fork hits the brace / the floor). Measured raw stops at four arm
+// positions (sorted from arm full BACK to arm full BOTTOM); the code turns them into ground-angle limits and blends
+// between them by arm angle.
+constexpr int    FJ_LIM_N = 4;
+constexpr double FJ_LIM_ARM_RAW[FJ_LIM_N] = {15.0,   1170.0, 2713.5, 4078.0};   // arm full back | up | level | bottom
+constexpr double FJ_LIM_LO_RAW[FJ_LIM_N]  = {2384.5, 984.0,  13.0,   1724.0};   // fork down: brace | brace | 13 (keep off
+                                                                                //   the pot end 10) | level = the floor
+constexpr double FJ_LIM_HI_RAW[FJ_LIM_N]  = {4092.0, 4092.0, 3955.0, 2639.0};   // fork up: pot end | pot end | brace | brace
+constexpr double FJ_LIMIT_MARGIN_DEG = 4.0;   // stay this far inside those stops
+constexpr int    FJ_RAW_GUARD_LO = 13, FJ_RAW_GUARD_HI = 4080;   // never command the FJ pot past these (ends 10 / 4095)
+constexpr int    FJ_RAW_START = 1925;         // start position with the arm at ARM_RAW_START
+// PROGRAM START: false = the arm and FlapJack stay UNPOWERED until the driver moves them (L1/L2/R1/R2), a macro or
+// the auto -- nothing moves when the program runs. true = drive to the start position (ARM/FJ_RAW_START) at once.
+constexpr bool   GO_TO_START_ON_RUN = false;
+
+// raw -> degrees through a table (constexpr so limits / presets can be written as raw counts)
+constexpr double potLerp(const double* r, const double* d, int n, double raw) {
+  int i = 0;
+  while (i < n - 2 && raw > r[i + 1]) ++i;
+  return d[i] + (raw - r[i]) * (d[i + 1] - d[i]) / (r[i + 1] - r[i]);
+}
+constexpr double armRawToDeg(double raw) { return potLerp(ARM_CAL_RAW, ARM_CAL_DEG, ARM_CAL_N, raw - ARM_RAW_SHIFT); }
+// FlapJack pot angle as measured with the arm LEVEL (no arm shift applied)
+constexpr double fjRawToPotDeg(double raw) { return potLerp(FJ_CAL_RAW, FJ_CAL_DEG, FJ_CAL_N, raw - FJ_RAW_SHIFT); }
 // Presets (degrees). ARM: 0 = level forward, +90 = up, >90 = folded back into the 24 in start cube.
 // Driver macros (controls v2). Arm values marked TEACH come from the pot_test program.
-constexpr double ARM_STOW_DEG        = 140.0; // A+X+B+Dup+Ddown: folded inside the 24 in cube, FJ level, claw open (TEACH)
+constexpr double ARM_STOW_DEG        = armRawToDeg(ARM_RAW_STOW);  // A+X+B+Dup+Ddown: all the way back (~154.6), FJ level, claw open
 constexpr double ARM_PLATE_CARRY_DEG = 0.0;   // B+Dup: arm parallel to the ground, FJ 0, claw closed (= auto start pose)
-constexpr double ARM_PLATE_CHECK_DEG = -50.0; // B+Ddown: arm fully down, FJ +15, claw closed            (TEACH)
+constexpr double ARM_PLATE_CHECK_DEG = -50.0; // B+Ddown: arm low, FJ +15, claw closed (fully down is now -75.6) (TEACH)
 constexpr double FJ_PLATE_CHECK_DEG  = 15.0;
 constexpr double ARM_DOOR_OPEN_DEG   = 35.0;  // A+Dup: above refrigerator height, FJ -90, claw closed   (TEACH)
 constexpr double FJ_DOOR_OPEN_DEG    = -90.0;
@@ -77,13 +133,16 @@ constexpr double ARM_LEVEL1_DEG      = -40.0; // A+Ddown: bottom level of grain 
 constexpr double ARM_AUTO_CARRY_DEG   = -8.2;  // plate bottom ~0.75 in above a table top                (TEACH)
 constexpr double ARM_AUTO_PLACE_DEG   = -11.9; // plate bottom resting on the table top (3.625 in)       (TEACH)
 constexpr double ARM_AUTO_RELEASE_DEG = -13.9; // fork ~0.4 in below the stem's cap -> robot backs out of it (TEACH)
-constexpr double ARM_MIN_DEG = -55.0, ARM_MAX_DEG = 150.0;      // soft limits                      (TEACH)
+constexpr double ARM_MIN_DEG = armRawToDeg(ARM_RAW_LIMIT_DOWN);   // soft limits from the raw stops: -75.6 ...
+constexpr double ARM_MAX_DEG = armRawToDeg(ARM_RAW_LIMIT_BACK);   // ... +155.1 deg
+constexpr double ARM_START_DEG = armRawToDeg(ARM_RAW_START);      // ~119.5 deg
 constexpr double FJ_LEVEL_DEG   = 0.0;   // FlapJack ground angle that holds a plate flat
-constexpr double FJ_MIN_DEG = -90.0, FJ_MAX_DEG = 90.0;         // soft limits (ground angle)        (TEACH)
+constexpr double FJ_MIN_DEG = -90.0, FJ_MAX_DEG = 130.0;        // overall ground-angle limits; the arm-dependent
+                                                                 //   FJ_LIM_* stops above are applied on top
 // Driver: L1/L2 move the ARM target, R1/R2 move the FLAPJACK target; both HOLD when you let go.
 constexpr double ARM_RATE_DPS = 60.0;    // how fast holding L1/L2 moves the arm target
 constexpr double FJ_RATE_DPS  = 60.0;
-constexpr bool   FJ_AUTO_LEVEL = true;   // keep true (controls v2): matches the virtual 4-bar
+constexpr bool   FJ_AUTO_LEVEL = true;   // keep true (controls v2): the FJ holds its ground angle while the arm moves
 // Position-control gains (mV): start low, raise KP until it holds without shaking.
 constexpr double ARM_KP = 180.0, ARM_KD = 6.0, ARM_KG = 1200.0; constexpr int ARM_MAX_MV = 8000;
 constexpr double FJ_KP  = 150.0, FJ_KD  = 4.0, FJ_KG  = 0.0;    constexpr int FJ_MAX_MV  = 6000;
@@ -127,11 +186,12 @@ constexpr double MEAS_LENS_OFF_CENTRE_CM   = 19.0;  // robot centreline -> apert
 constexpr double BASE_FRONT_X_IN = 9.0;             // base-plate front edge ahead of the drive axle (CAD: 18 in plate centred on the axle)
 // PITCH: + = tilted DOWN. Measured 48.8-49.0 deg off level.
 constexpr double CAM_PITCH_DEG  = 48.9;
-// YAW: + = turned LEFT (toward the robot's centre for the RIGHT camera). NOT measured yet: 20 is the old aim.
-//   The CAD study (tools/cad_view_study.py) needs >= ~20 deg INWARD for the brace markers to be in the picture
-//   at the check pose (10 deg loses them). Auto-calibration finds the true value.
-constexpr double CAM_YAW_LEFT_DEG  = -20.0;
-constexpr double CAM_YAW_RIGHT_DEG = +20.0;
+// YAW: + = turned LEFT (toward the robot's centre for the RIGHT camera). AIM 30 deg INWARD (Nov 28 study):
+//   markers: 20-40 all show 12/12 at the check pose, but 15 already loses blocks -- 20 has only ~5 deg of margin,
+//   30 has ~15. Sim (300 runs, both encoders): yaw 15/20/25/30/35/40 -> 240/285/288/295/284/282; camera knocked
+//   3 deg outward + self-check: 187/262/288/292/292/289. Auto-calibration still measures the true value.
+constexpr double CAM_YAW_LEFT_DEG  = -30.0;
+constexpr double CAM_YAW_RIGHT_DEG = +30.0;
 constexpr double CAM_ROLL_DEG   = 90.0;  // 90 = sensor sideways (portrait, 74 deg axis vertical); 0 = landscape.
                                          //   If auto-calibration will not converge, try -90 (cable on the other side).
 // The tape-measured lens position is used (mirrored in Y if CAM_SIDE is switched).
@@ -233,10 +293,21 @@ constexpr ArmMarker MARKERS_LEFT_CAM[MAX_MARKERS] = {
 constexpr int N_MARKERS_LEFT_CAM = 8;
 
 constexpr bool    USE_DECAL_REF  = false;             // true after camera_test A (auto-cal + baseline) is pasted below
-constexpr uint8_t COLOR_RGB[4][3] = {{0, 229, 255}, {255, 0, 160}, {255, 102, 0}, {127, 0, 255}};  // ids 1..4: TEACH
-                                                      //   from the PRINTED sheet in the AI Vision Utility
-constexpr float   COLOR_HUE_RANGE = 10.0f;            // 1..40; field colours are muted, keep tight
-constexpr float   COLOR_SAT_RANGE = 0.35f;            // 0.1..1
+// AI VISION COLOUR SIGNATURES (ids 1..4). The sensor does NOT keep VEXcode's training: every program sends its own
+// colours at start-up (set_color). These start as the PRINT's hex values, which the camera never sees exactly under
+// real light -- that is why the squares VEXcode found are missed until these are copied over. TO COPY FROM VEXCODE:
+// open the old VEXcode project, look at the generated device code (C++ project: robot-config / the "Robot
+// Configuration" block at the top of main.cpp; Blocks: the code viewer) for lines like
+//     aivision::colordesc AIVision1__CYAN(1, 30, 170, 210, 12.00, 0.28);
+// and copy (red, green, blue, hue range, saturation range) into the matching row below, by COLOUR not by number.
+// Or teach new ones in the VEXcode AI Vision Utility (it only needs the sensor plugged in) and copy those numbers.
+// camera_test prints what the sensor holds and lets you widen the ranges live (RIGHT = colour view).
+struct VisColor { uint8_t r, g, b; float hue_range, sat_range; };   // hue_range 1..40, sat_range 0.1..1
+constexpr VisColor VISION_COLORS[4] = {
+  {0,   229, 255, 10.0f, 0.35f},   // 1 CYAN     (print #00E5FF)   TEACH
+  {255, 0,   160, 10.0f, 0.35f},   // 2 MAGENTA  (print #FF00A0)   TEACH
+  {255, 102, 0,   10.0f, 0.35f},   // 3 ORANGE   (print #FF6600)   TEACH
+  {127, 0,   255, 10.0f, 0.35f}};  // 4 VIOLET   (print #7F00FF)   TEACH
 // Self-check at the match start: arm to ARM_CAMCHECK_DEG (arriving from ABOVE so gear backlash takes up the same
 // way), average a few frames, solve the pitch / yaw / roll change vs the baseline recorded right after
 // auto-calibration. LIMIT: an arm-angle (pot LEVEL) error still looks like a camera pitch error -- every marker is on
@@ -347,6 +418,11 @@ constexpr double BACKOUT_DIST_IN = 8.0;
 constexpr bool   USE_IR_ENCODER     = true;    // left wheel: receiver on G, emitter on H (decal from make_wheel_decal.py)
 constexpr bool   USE_RIGHT_ENCODER  = true;    // right wheel: receiver on E, emitter on F
 constexpr char   ADI_ENC_RIGHT_RX   = ADI_IR_RX_RIGHT;
+// Receiver output type -- find out with ir_test (A switches DIGITAL / ANALOG live): if DIGITAL never changes as the
+// stripes pass but ANALOG shows a span of several hundred counts, set IR_ANALOG = true. (tracker/ir_counter.hpp)
+constexpr bool   IR_ANALOG           = false;
+constexpr int    IR_MIN_SPAN         = 150;   // analog: dark-to-light span needed before edges are counted
+constexpr int    IR_DEBOUNCE_SAMPLES = 2;     // a new state must be seen this many 1 ms samples in a row
 constexpr double WHEEL_DIAM_IN      = 10.0;
 constexpr int    ENC_STRIPES        = 24;    // black stripes around the circle (24 black + 24 white bands)
 // Where on the wheel face the IR sensor looks. Does NOT change the distance math
