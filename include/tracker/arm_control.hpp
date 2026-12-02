@@ -1,30 +1,84 @@
 // arm_control.hpp -- potentiometer angles + position control for the arm (axle 2) and the
 // FlapJack (axle 3). Pure C++ (no PROS) so it can be tested on a laptop.
 //
-// KIT POTENTIOMETER (Consumable Kit): rotary, LINEAR, 16 kOhm, 300 deg, panel mount, ~6 mm shaft.
-//   Wired to a 3-wire port (ends to +5 V / ground, wiper to signal) the V5 reads 0..4095,
-//   so 300 deg / 4095 = 0.0733 deg per count. Geared 1:1 (16T-16T) it reads the axle angle.
-//   Keep every joint's full travel INSIDE the pot's 300 deg and away from its ends:
-//   install the gear so the pot reads about 2048 in the MIDDLE of the joint's travel.
+// KIT POTENTIOMETER (Consumable Kit): rotary, LINEAR, 16 kOhm, panel mount, ~6 mm shaft, read 0..4095.
+//   Raw -> degrees comes from MEASURED tables in config.hpp (pot_test, Nov 28 2026), not a nominal formula.
 //
 // Angles (degrees):
 //   ARM      0 = arm pointing straight FORWARD and level, +90 = straight up,
 //            more than 90 = folded back over the robot (the 24 in start cube), negative = down.
-//   FLAPJACK "ground angle": 0 = fork LEVEL with the floor, + = tip raised.
-//            If the axle-3 pot's body rides on the arm, it measures the FlapJack RELATIVE to the
-//            arm, and ground = arm + relative. (Set FJ_POT_RELATIVE_TO_ARM in the config.)
+//   FLAPJACK "ground angle": 0 = fork LEVEL with the floor, + = tip raised. On this robot the FlapJack pot reads the
+//            ground angle directly (plus a small arm-dependent shift, FJ_SHIFT_*); FJ_POT_RELATIVE_TO_ARM = true is the
+//            old "pot rides on the arm" option.
 #pragma once
 #include <cmath>
+#include "config.hpp"
 
 namespace arm {
 
-constexpr double POT_DEG_PER_COUNT = 300.0 / 4095.0;
+// A raw value pinned at the very end almost always means an unplugged or broken pot.
+inline bool potOk(int raw, int lo = cfg::POT_FAULT_LO, int hi = cfg::POT_FAULT_HI) { return raw >= lo && raw <= hi; }
 
-// A raw value pinned at either end almost always means an unplugged or broken pot.
-inline bool potOk(int raw, int lo = 30, int hi = 4065) { return raw >= lo && raw <= hi; }
+// Pot pinned at an end (+1 = top end 4095, -1 = bottom end 10, 0 = no): the reading has stopped tracking the angle.
+inline int potAtEnd(int raw) {
+  if (raw >= cfg::POT_RAW_MAX - cfg::POT_END_COUNTS) return +1;
+  if (raw <= cfg::POT_RAW_MIN + cfg::POT_END_COUNTS) return -1;
+  return 0;
+}
+// Never drive further into a pinned end. rawRisesWithAngle: does the raw value go UP when the joint's angle goes up?
+// (ARM: no -- raising the arm lowers the raw value. FLAPJACK: yes.) mv > 0 is assumed to raise the angle (the
+// controller's own convention; a backwards motor is caught by the runaway check).
+inline int blockPinnedEnd(int mv, int raw, bool rawRisesWithAngle) {
+  const int end = potAtEnd(raw);
+  if (end == 0) return mv;
+  const int angleEnd = rawRisesWithAngle ? end : -end;   // +1 = pinned at the joint's TOP angle
+  if (angleEnd > 0 && mv > 0) return 0;
+  if (angleEnd < 0 && mv < 0) return 0;
+  return mv;
+}
 
-inline double potDeg(int raw, int rawAtZero, int sign) {
-  return sign * (raw - rawAtZero) * POT_DEG_PER_COUNT;
+inline double armDegFromRaw(double raw) { return cfg::armRawToDeg(raw); }
+inline double fjPotDegFromRaw(double raw) { return cfg::fjRawToPotDeg(raw); }
+// FlapJack: the counts the same fork angle reads EXTRA at this arm angle (FJ_SHIFT_*, blended by arm angle).
+inline double fjShiftCounts(double armDeg) {
+  double a[cfg::FJ_SHIFT_N];
+  for (int i = 0; i < cfg::FJ_SHIFT_N; ++i) a[i] = armDegFromRaw(cfg::FJ_SHIFT_ARM_RAW[i] + cfg::ARM_RAW_SHIFT);  // descending
+  if (armDeg >= a[0]) return cfg::FJ_SHIFT_COUNTS[0];
+  for (int i = 0; i + 1 < cfg::FJ_SHIFT_N; ++i)
+    if (armDeg >= a[i + 1]) {
+      const double f = (armDeg - a[i]) / (a[i + 1] - a[i]);
+      return cfg::FJ_SHIFT_COUNTS[i] + f * (cfg::FJ_SHIFT_COUNTS[i + 1] - cfg::FJ_SHIFT_COUNTS[i]);
+    }
+  return cfg::FJ_SHIFT_COUNTS[cfg::FJ_SHIFT_N - 1];
+}
+// FlapJack raw reading + arm angle -> fork angle to the ground.
+inline double fjGroundFromRaw(double raw, double armDeg) {
+  if (cfg::FJ_POT_RELATIVE_TO_ARM) return fjPotDegFromRaw(raw) + armDeg;
+  return fjPotDegFromRaw(raw - fjShiftCounts(armDeg));
+}
+// Allowed fork GROUND angles at this arm angle: the measured stops (FJ_LIM_*), blended by arm angle, minus the
+// margin, also kept inside the pot guard band and FJ_MIN/MAX_DEG.
+inline void fjGroundLimits(double armDeg, double& lo, double& hi) {
+  constexpr int N = cfg::FJ_LIM_N;
+  double a[N], l[N], h[N];
+  for (int i = 0; i < N; ++i) {          // arm angles run from full back (largest) to bottom (smallest)
+    a[i] = armDegFromRaw(cfg::FJ_LIM_ARM_RAW[i] + cfg::ARM_RAW_SHIFT);
+    l[i] = fjGroundFromRaw(cfg::FJ_LIM_LO_RAW[i] + cfg::FJ_RAW_SHIFT, a[i]);
+    h[i] = fjGroundFromRaw(cfg::FJ_LIM_HI_RAW[i] + cfg::FJ_RAW_SHIFT, a[i]);
+  }
+  auto blend = [&](const double* v) {
+    if (armDeg >= a[0]) return v[0];
+    for (int i = 0; i + 1 < N; ++i)
+      if (armDeg >= a[i + 1]) { const double f = (armDeg - a[i]) / (a[i + 1] - a[i]); return v[i] + f * (v[i + 1] - v[i]); }
+    return v[N - 1];
+  };
+  lo = blend(l) + cfg::FJ_LIMIT_MARGIN_DEG;
+  hi = blend(h) - cfg::FJ_LIMIT_MARGIN_DEG;
+  lo = std::fmax(lo, fjGroundFromRaw(cfg::FJ_RAW_GUARD_LO, armDeg));
+  hi = std::fmin(hi, fjGroundFromRaw(cfg::FJ_RAW_GUARD_HI, armDeg));
+  lo = std::fmax(lo, cfg::FJ_MIN_DEG);
+  hi = std::fmin(hi, cfg::FJ_MAX_DEG);
+  if (lo > hi) lo = hi = 0.5 * (lo + hi);
 }
 
 // Position controller for one joint driven by an MC55: P + D + gravity feed-forward.

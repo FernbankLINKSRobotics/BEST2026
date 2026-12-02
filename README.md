@@ -1,38 +1,22 @@
-# links_vision -- LINKS BEST Team 701 match program (PROS 4): controls v2 + Dining Room auto + camera self-check
+# camera_test v5 (Nov 28 2026) -- LINKS 701 camera + ARM-MARKER auto-calibration bench test (PROS 4)
 
-1. `pros c new links_vision` (PROS 4 kernel), copy `include/tracker/` into the project's `include/`, replace `src/main.cpp`.
-2. Edit `include/tracker/config.hpp` (ports, camera mount, presets marked TEACH, claw positions).
-3. `pros mu`. Day-1 order: MC55 drive test -> ir_test -> pot_test (LEVEL, signs, presets) -> camera_test.
+1. `pros c new camera_test`, replace `src/main.cpp`, copy the MAIN robot's `include/tracker/` into `include/`
+   (a copy is included here -- keep it identical to the match program's), `pros mu`, `pros terminal`.
+2. Keep the old forearm decals (measure where they are -> OLD_DECAL_* in config.hpp). Print LINKS_arm_markers_letter.pdf (colour laser, matte, 100 %). Glue the BRACE PANEL on the brace top (against the
+   LEFT plate, flush with both brace ends) and the STRIP on the LEFT plate's inner face (bottom edge on the brace,
+   starting at the brace's axle-2 end).
+3. Colours -> config.hpp VISION_COLORS (r, g, b, hue range, saturation range per colour). Copy them from the old VEXcode
+   project's "aivision::colordesc" lines, or teach in the VEXcode AI Vision Utility under real lighting. `pros terminal`
+   shows at start-up what the sensor held from the LAST program (run the VEXcode program first) and what was loaded.
+   RIGHT = colour view: box counts per colour; UP/DOWN = hue range +/-2, X = saturation range, live; paste the printed rows.
+4. pot_test first: ARM_RAW_AT_LEVEL taught with a phone level (a pot LEVEL error becomes a camera error).
+5. Robot still, nothing near the arm: press A. The arm visits -10 / 0 / +10 / +20 deg; ~12 s later the terminal prints
+   `AUTOCAL ok` and this corner's CAL_RIGHT_*/REF_RIGHT_* (or _LEFT_) lines -> paste into config.hpp, USE_DECAL_REF true.
+   Move the camera to the other corner, set CAM_SIDE, rebuild, press A again -> paste the other block too.
+6. R1 (arm to CAMCHECK): 12/12 markers (8/12 if the old decals are too thin to be seen), "model err" ~1 px, sd numbers small. Bump the camera 2 deg: dYaw/dPitch follow.
 
-DRIVER CONTROLS = Best_2026_Controller_Controls_v2.xlsx (controls group). Left stick full-speed arcade (priority),
-right stick ~1/2 speed; L1/L2 arm, R1/R2 FlapJack; D-pad alone = claw (LEFT open, RIGHT closed, UP finger up,
-DOWN finger down); B+L/R setpoint stepping, B+Dup PLATE CARRY, B+Ddown PLATE CHECK; A+Dup DOOR OPEN, A+Dleft
-TOP 3 BREAD, A+Dright MEAT LEVEL 2, A+Ddown LEVEL 1; Y+Dleft / Y+Dright start the auto (left / right search);
-A+X+B+Dup+Ddown held 0.5 s = STOW; X held blocks A/B macros. During auto any NEW press after 1 s cancels it.
-Controller screen: line 1 mode/macro, line 2 FlapJack angle, line 3 warnings (NO PLATE, CAM CHECK SKIPPED, CAM SIDE WRONG).
-Changed from the old code: B no longer abandons (any new press does); X calibration dump moved to camera_test only.
-
-CAMERA (Nov 11 2026): tee-plug mount on a 3/4 in PVC riser in the ARM-side (front) bumper tee, rim <= 18.9 in so the
-mount top stays under 23.0 in. Lens ~ X 7.9, Y +/-6.1, Z 20.3 (mount.hpp computes it from config.hpp). v3.2 cheeks,
-pitch 45 down = pin on the end of the slot (scale reads "- = DN"), yaw 20 inward (left -20, right +20), portrait (roll 90).
-Switch corners = change CAM_SIDE only.
-
-CAMERA SELF-CHECK (forearm decal, LINKS_forearm_decal_letter.pdf): one 2.0 in 4-colour decal on EACH side face of
-ForeArm V2, centre 9.0 in from axle 2. On Y+D, the arm goes to CAMCHECK = level (0 deg, the PLATE CARRY pose),
-arriving from above; 20 frames -> pitch/yaw/roll change vs the baseline -> applied; then the arm drops to
-AUTO_CARRY and the auto runs. Mirror layouts let the handedness catch a wrong CAM_SIDE ("CAM SIDE WRONG" = no start).
-Limit: a pot LEVEL error reads as a pitch error (1 deg arm ~ 0.7 deg pitch) -- teach LEVEL with a phone level.
-Enable: camera_test baseline (A) -> paste REF_DECAL_* -> USE_DECAL_REF = true.
-
-Laptop (no robot):
-    cd test && g++ -std=c++17 -O2 -I../include color_ref_test.cpp -o color_ref_test && ./color_ref_test
-    g++ -std=c++17 -O2 -I../include host_sim.cpp -o host_sim
-    ./host_sim mc 300 0 0.15 0 45 1                 # nominal mount, both IR encoders
-    ./host_sim mc 300 2 0.15 0 45 1 0 0 0 -3        # mount bumped +2 pitch / -3 yaw, NO self-check
-    ./host_sim mc 300 2 0.15 0 45 1 0 1 0 -3        # same, self-check ON
-    python tools/view_study.py [pitch] [yaw]        # decal visibility vs arm angle (edit numbers to match config)
-    python tools/calib_fit.py --selftest ; python tools/calib_fit.py session.csv
-Sim (Nov 11, pitch 45): nominal 266/300; +2 pitch / -3 yaw bump 43/300 uncorrected -> 278/300 with the self-check.
-Open item: placed runs show a ~0.65 in mean LATERAL bias in the sim (not from the camera check) -- to investigate.
-
-AI-drafted starter code by Claude
+Controls (this program only): A auto-calibrate | B forget session cal | R1 arm to CAMCHECK | R2 manual | L1/L2 arm |
+X CAL dump | Y hold | RIGHT colour view | LEFT colour ON/OFF A/B test | UP/DOWN table tag.
+Terminal lines: AUTOCAL (sweep + result + paste block), DECAL (self-check solutions), AB (A/B test), CAL (table tags).
+If A fails: "too few blocks" -> camera aimed too far out (needs >= ~20 deg inward) or colours not taught;
+"blocks do not fit" -> wrong CAM_ROLL sign (try -90), wrong CAM_SIDE, or pot LEVEL far off.

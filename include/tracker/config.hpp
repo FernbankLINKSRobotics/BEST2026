@@ -51,20 +51,76 @@ constexpr int    STOW_HOLD_MS      = 500;   // all five stow buttons held this l
 constexpr int    AUTO_CANCEL_GRACE_MS = 1000;   // new presses are ignored for this long after the auto starts
 constexpr double FJ_SETPOINTS_DEG[7] = {-90, -45, -15, 0, 15, 45, 90};   // B+R1/R2 (angle to the ground)
 
-// ---------------- ARM + FLAPJACK POTENTIOMETERS (teach these with the pot_test program) ----------------
-// Kit pot: 16 kOhm linear, 300 deg -> 0..4095 counts. 1:1 gearing, so pot angle = axle angle.
+// ---------------- ARM + FLAPJACK POTENTIOMETERS (pot_test readings AFTER TIGHTENING, Nov 28 2026, set 2) ----------------
+// Raw -> degrees is a PIECEWISE-LINEAR table through measured points (arm ~17.2 counts/deg above level, ~18.1 below;
+// FlapJack ~16.7 above level, ~15.9 below). Points sorted by RAW (ascending); beyond the ends the end segments extend.
+// GEAR PLAY: at arm level the arm pot can be moved 2660..2727 (67 counts = ~3.9 deg!) without the arm moving, the
+// FlapJack pot ~16 counts (~1 deg). The reading then depends on which way the joint last moved. Best fix is
+// mechanical: preload each pot gear one way (rubber band / spring) so the play is always taken up the same way.
+// In code: CAMCHECK and the auto-cal poses are always approached from ABOVE for the same reason.
+// SLIPPED POT? Measure only the LEVEL reading again and put (new - old) in *_RAW_SHIFT: every table below moves with it.
 constexpr bool USE_ARM_POT = true;
 constexpr bool USE_FJ_POT  = true;     // the Consumable Kit lists ONE pot -- confirm a second is allowed
-constexpr bool FJ_POT_RELATIVE_TO_ARM = true;   // true: axle-3 pot body rides on the arm
-constexpr int  ARM_RAW_AT_LEVEL  = 2048; // raw reading with the arm straight forward and level   (TEACH)
-constexpr int  ARM_SIGN          = 1;    // +1 if raising the arm INCREASES the raw value, else -1 (TEACH)
-constexpr int  FJ_RAW_AT_LEVEL   = 2048; // raw reading with the arm level AND the fork level       (TEACH)
-constexpr int  FJ_SIGN           = 1;    // +1 if raising the fork tip INCREASES the raw value      (TEACH)
+constexpr double ARM_RAW_SHIFT = 0.0;  // re-zero after a slip: (new level reading) - 2713.5
+constexpr double FJ_RAW_SHIFT  = 0.0;  // re-zero after a slip: (new level reading, arm level) - 1770
+constexpr int    ARM_CAL_N = 3;
+constexpr double ARM_CAL_RAW[ARM_CAL_N] = {1170.0, 2713.5, 4078.0};   // arm straight UP | LEVEL | full bottom
+constexpr double ARM_CAL_DEG[ARM_CAL_N] = {90.0,   0.0,    -75.5};    //   (raising the arm LOWERS the raw value;
+                                                                      //    -75.5 = CAD angle with the fork on the floor)
+// The FlapJack pot reads the fork's angle to the GROUND (it does not follow the arm). Measured with the ARM LEVEL:
+constexpr int    FJ_CAL_N = 3;
+constexpr double FJ_CAL_RAW[FJ_CAL_N] = {338.0, 1770.0, 3269.5};      // fork straight DOWN | LEVEL | straight UP
+constexpr double FJ_CAL_DEG[FJ_CAL_N] = {-90.0, 0.0,    90.0};        //   (raising the fork tip RAISES the raw value)
+constexpr bool   FJ_POT_RELATIVE_TO_ARM = false;   // false: pot = ground angle (measured). true = old assumption.
+// The same fork angle reads a little higher the higher the arm is (fork level: 1724 at arm bottom, 1770 level,
+// 1904 arm up; fork straight up: 3269.5 level, 3421.5 arm up, 3476.5 arm full back). That SHIFT (counts) is taken
+// off before the table above is used, blended by arm position:
+constexpr int    FJ_SHIFT_N = 4;
+constexpr double FJ_SHIFT_ARM_RAW[FJ_SHIFT_N] = {15.0,  1170.0, 2713.5, 4078.0};   // arm full back | up | level | bottom
+constexpr double FJ_SHIFT_COUNTS[FJ_SHIFT_N]  = {198.0, 143.0,  0.0,    -46.0};    // back: fork-up shift 207 - 9;
+                                                                                   // up: level 134 / fork-up 152 avg
+// The pots read 10 .. 4095 end to end. At either end the reading STOPS changing, so the angle beyond it is unknown:
+// the code never pushes a joint further into a pinned end (POT_END_COUNTS from it).
+constexpr int    POT_RAW_MIN = 10, POT_RAW_MAX = 4095;
+constexpr int    POT_END_COUNTS = 3;          // within this of an end = "pinned"
+// Pot health: a connected pot never reads below 10, so < POT_FAULT_LO = unplugged / broken wire. (4095 can be a real
+// position, so the top end cannot be used as a fault.)
+constexpr int    POT_FAULT_LO = 5, POT_FAULT_HI = 4095;
+// NOTE: the arm uses raw 15 .. 4078 of the pot's 10 .. 4095 -- almost all of it. Re-check after any rebuild.
+// ARM limits, in raw counts (converted below). Stow = all the way back.
+constexpr int    ARM_RAW_LIMIT_BACK = 15;     // full back (~157.3 deg) -- 5 counts from the pot end
+constexpr int    ARM_RAW_STOW       = 25;     // stow target: just short of that stop
+constexpr int    ARM_RAW_LIMIT_DOWN = 4076;   // full bottom reads 4078 (-75.5 deg): stop 2 counts short of it
+constexpr int    ARM_RAW_START      = 493;    // start position in the 24 in cube (~129.5 deg)
+// FLAPJACK stops depend on where the arm is (the fork hits the brace / the floor). Measured raw stops at four arm
+// positions (sorted from arm full BACK to arm full BOTTOM); the code turns them into ground-angle limits and blends
+// between them by arm angle.
+constexpr int    FJ_LIM_N = 4;
+constexpr double FJ_LIM_ARM_RAW[FJ_LIM_N] = {15.0,   1170.0, 2713.5, 4078.0};   // arm full back | up | level | bottom
+constexpr double FJ_LIM_LO_RAW[FJ_LIM_N]  = {2384.5, 984.0,  13.0,   1724.0};   // fork down: brace | brace | 13 (keep off
+                                                                                //   the pot end 10) | level = the floor
+constexpr double FJ_LIM_HI_RAW[FJ_LIM_N]  = {4092.0, 4092.0, 3955.0, 2639.0};   // fork up: pot end | pot end | brace | brace
+constexpr double FJ_LIMIT_MARGIN_DEG = 4.0;   // stay this far inside those stops
+constexpr int    FJ_RAW_GUARD_LO = 13, FJ_RAW_GUARD_HI = 4080;   // never command the FJ pot past these (ends 10 / 4095)
+constexpr int    FJ_RAW_START = 1925;         // start position with the arm at ARM_RAW_START
+// PROGRAM START: false = the arm and FlapJack stay UNPOWERED until the driver moves them (L1/L2/R1/R2), a macro or
+// the auto -- nothing moves when the program runs. true = drive to the start position (ARM/FJ_RAW_START) at once.
+constexpr bool   GO_TO_START_ON_RUN = false;
+
+// raw -> degrees through a table (constexpr so limits / presets can be written as raw counts)
+constexpr double potLerp(const double* r, const double* d, int n, double raw) {
+  int i = 0;
+  while (i < n - 2 && raw > r[i + 1]) ++i;
+  return d[i] + (raw - r[i]) * (d[i + 1] - d[i]) / (r[i + 1] - r[i]);
+}
+constexpr double armRawToDeg(double raw) { return potLerp(ARM_CAL_RAW, ARM_CAL_DEG, ARM_CAL_N, raw - ARM_RAW_SHIFT); }
+// FlapJack pot angle as measured with the arm LEVEL (no arm shift applied)
+constexpr double fjRawToPotDeg(double raw) { return potLerp(FJ_CAL_RAW, FJ_CAL_DEG, FJ_CAL_N, raw - FJ_RAW_SHIFT); }
 // Presets (degrees). ARM: 0 = level forward, +90 = up, >90 = folded back into the 24 in start cube.
 // Driver macros (controls v2). Arm values marked TEACH come from the pot_test program.
-constexpr double ARM_STOW_DEG        = 140.0; // A+X+B+Dup+Ddown: folded inside the 24 in cube, FJ level, claw open (TEACH)
+constexpr double ARM_STOW_DEG        = armRawToDeg(ARM_RAW_STOW);  // A+X+B+Dup+Ddown: all the way back (~154.6), FJ level, claw open
 constexpr double ARM_PLATE_CARRY_DEG = 0.0;   // B+Dup: arm parallel to the ground, FJ 0, claw closed (= auto start pose)
-constexpr double ARM_PLATE_CHECK_DEG = -50.0; // B+Ddown: arm fully down, FJ +15, claw closed            (TEACH)
+constexpr double ARM_PLATE_CHECK_DEG = -50.0; // B+Ddown: arm low, FJ +15, claw closed (fully down is now -75.6) (TEACH)
 constexpr double FJ_PLATE_CHECK_DEG  = 15.0;
 constexpr double ARM_DOOR_OPEN_DEG   = 35.0;  // A+Dup: above refrigerator height, FJ -90, claw closed   (TEACH)
 constexpr double FJ_DOOR_OPEN_DEG    = -90.0;
@@ -72,15 +128,21 @@ constexpr double ARM_TOP3_BREAD_DEG  = 15.0;  // A+Dleft: top 3 grain, FJ 0, cla
 constexpr double ARM_MEAT_L2_DEG     = -10.0; // A+Dright: refrigerator level 2, FJ 0, claw open         (TEACH)
 constexpr double ARM_LEVEL1_DEG      = -40.0; // A+Ddown: bottom level of grain box / refrigerator       (TEACH)
 // Dining Room auto (not driver presets): carry low so the plate does not hide the tables, then place.
-constexpr double ARM_AUTO_CARRY_DEG  = -40.0; // plate about 4 in off the floor                          (TEACH)
-constexpr double ARM_AUTO_PLACE_DEG  = -46.0; // plate resting on a table top                            (TEACH)
-constexpr double ARM_MIN_DEG = -55.0, ARM_MAX_DEG = 150.0;      // soft limits                      (TEACH)
+// The plate HANGS under the FlapJack by its PVC stem (see "PLATE HOLDER" below), so the arm stays near level.
+// Defaults computed from that geometry (test/plate_test.cpp checks them); fine-tune with pot_test.
+constexpr double ARM_AUTO_CARRY_DEG   = -8.2;  // plate bottom ~0.75 in above a table top                (TEACH)
+constexpr double ARM_AUTO_PLACE_DEG   = -11.9; // plate bottom resting on the table top (3.625 in)       (TEACH)
+constexpr double ARM_AUTO_RELEASE_DEG = -13.9; // fork ~0.4 in below the stem's cap -> robot backs out of it (TEACH)
+constexpr double ARM_MIN_DEG = armRawToDeg(ARM_RAW_LIMIT_DOWN);   // soft limits from the raw stops: -75.6 ...
+constexpr double ARM_MAX_DEG = armRawToDeg(ARM_RAW_LIMIT_BACK);   // ... +155.1 deg
+constexpr double ARM_START_DEG = armRawToDeg(ARM_RAW_START);      // ~119.5 deg
 constexpr double FJ_LEVEL_DEG   = 0.0;   // FlapJack ground angle that holds a plate flat
-constexpr double FJ_MIN_DEG = -90.0, FJ_MAX_DEG = 90.0;         // soft limits (ground angle)        (TEACH)
+constexpr double FJ_MIN_DEG = -90.0, FJ_MAX_DEG = 130.0;        // overall ground-angle limits; the arm-dependent
+                                                                 //   FJ_LIM_* stops above are applied on top
 // Driver: L1/L2 move the ARM target, R1/R2 move the FLAPJACK target; both HOLD when you let go.
 constexpr double ARM_RATE_DPS = 60.0;    // how fast holding L1/L2 moves the arm target
 constexpr double FJ_RATE_DPS  = 60.0;
-constexpr bool   FJ_AUTO_LEVEL = true;   // keep true (controls v2): matches the virtual 4-bar
+constexpr bool   FJ_AUTO_LEVEL = true;   // keep true (controls v2): the FJ holds its ground angle while the arm moves
 // Position-control gains (mV): start low, raise KP until it holds without shaking.
 constexpr double ARM_KP = 180.0, ARM_KD = 6.0, ARM_KG = 1200.0; constexpr int ARM_MAX_MV = 8000;
 constexpr double FJ_KP  = 150.0, FJ_KD  = 4.0, FJ_KG  = 0.0;    constexpr int FJ_MAX_MV  = 6000;
@@ -112,43 +174,49 @@ constexpr double FY = 195.8;   // = 120 / tan(31.5 deg)
 constexpr double CX = 160.0;
 constexpr double CY = 120.0;
 
-// ---------------- Camera mount: tee-plug mount on a PVC riser, ARM side (Nov 11 2026) ----------------
-// camera_mount_tee_plug_v3-1_34in.svg on a vertical 3/4 in Sch40 riser that stands in the branch of the
-// bumper tee at a FRONT (arm-side) corner. The plug sits in the top socket of a fitting on the riser.
-// Stack (3/16 ply): plug discs in the socket -> collar on the rim -> yaw plate (engraved R/L scale) -> two
-// pitch cheeks (engraved -20..+10 scale, "- = DN") -> two flanges + face plate carrying the sensor.
-// HEIGHT LIMIT: top of the mount <= 23.0 in. Between level and 45 down the mount top is <= 3.83 in above the rim
-// (SVG + ~1 in sensor body), so rim <= 18.9 in keeps it under 23.0 with 0.25 in margin -> lens ~20.3 in at 45.
-// (Locked at 45 down only: top is 3.0 in above the rim, rim could go to ~19.8 in. Tilting UP raises the top.)
-// lensFromMount() in mount.hpp turns these numbers plus pitch/yaw into the lens position, so moving the
-// camera to the other corner = change CAM_SIDE only.
-constexpr int    CAM_SIDE        = +1;      // +1 = camera on the LEFT front corner, -1 = RIGHT front corner
-constexpr double TEE_X_IN        = 6.375;   // riser centre ahead of the drive axle (bumper tee, arm side)  (CAD, MEASURE)
-constexpr double TEE_Y_IN        = 6.6875;  // riser centre out from the centreline (13.375/2)               (CAD)
-constexpr double PLUG_RIM_Z_IN   = 18.9;    // rim of the socket the plug sits in, above the floor            (MEASURE)
-constexpr double PITCH_PIVOT_ABOVE_RIM_IN = 2.125; // collar 0.1875 + yaw plate 0.1875 + cheek pivot 1.75 (SVG)
-// Lens from the pitch pivot with the camera looking LEVEL: 0.75 in to the face plate front (SVG) + ~0.9 in
-// of sensor body (ASSUMED), and 0.60 in above the pivot (the face plate's "+" mark, SVG).
-constexpr double LENS_FWD_OF_PIVOT_IN = 1.65;  // (ASSUMED -- measure the lens-to-face distance)
-constexpr double LENS_UP_OF_PIVOT_IN  = 0.60;  // (SVG)
-// PITCH: + = tilted DOWN. Engraved cheek scale reads "- = DN", so CAM_PITCH_DEG = -(scale reading).
-//   Scale 0 = flange square to the cheek = optical axis LEVEL (from the SVG geometry -- check with a phone
-//   level on the face plate). v3.2 cheeks (camera_mount_tee_plug_v3-2): slot allows 45 down .. 15 up.
-//   45 down = the pin sits on the END of the slot. The camera's weight is ahead of the pivot, so it rests on
-//   that stop: a bump that loosens the clamp drops it back to the same 45, which is what the self-check wants.
-//   CHECK: at 45 the sensor body's lower front corner comes ~2.1 in below the pivot, ~0.4 in ahead of it --
-//   make sure it clears the yaw plate's front edge (top of the yaw plate is 1.75 in below the pivot).
-//   Sim (20.3-21.2 in lens): 25..45 down all score ~85-95 %; steeper is no worse and keeps the decal in view.
-constexpr double CAM_PITCH_DEG  = 45.0;
-// YAW: + = turned LEFT. Read the yaw plate's engraved scale: toward "L" = +, toward "R" = -.
-//   From a corner, aim INWARD toward the robot's path: about 20 deg (left -20, right +20; sim best 20-30).
-constexpr double CAM_YAW_LEFT_DEG  = -20.0;
-constexpr double CAM_YAW_RIGHT_DEG = +20.0;
+// ---------------- Camera position (Nov 28 2026): RIGHT front corner, TAPE-MEASURED ----------------
+// Students measured the lens from the FRONT-MIDDLE of the base plate (the CAD's PVC bumper is wrong; the base
+// plate is right). These are only STARTING values: camera_test "A" (auto-calibration, autocal.hpp) solves the
+// real position + angles from the arm markers and prints CAL_* lines to paste below. Measured numbers only
+// need to be within ~1 in / ~10 deg for that to work.
+constexpr int    CAM_SIDE        = -1;      // +1 = camera on the LEFT front corner, -1 = RIGHT front corner
+constexpr double MEAS_LENS_UP_CM           = 49.4;  // floor -> middle of the aperture
+constexpr double MEAS_LENS_BEHIND_FRONT_CM = 10.8;  // base-plate FRONT edge -> aperture, along the robot ("108" read as mm: CHECK)
+constexpr double MEAS_LENS_OFF_CENTRE_CM   = 19.0;  // robot centreline -> aperture (sideways)
+constexpr double BASE_FRONT_X_IN = 9.0;             // base-plate front edge ahead of the drive axle (CAD: 18 in plate centred on the axle)
+// PITCH: + = tilted DOWN. Measured 48.8-49.0 deg off level.
+constexpr double CAM_PITCH_DEG  = 48.9;
+// YAW: + = turned LEFT (toward the robot's centre for the RIGHT camera). AIM 30 deg INWARD (Nov 28 study):
+//   markers: 20-40 all show 12/12 at the check pose, but 15 already loses blocks -- 20 has only ~5 deg of margin,
+//   30 has ~15. Sim (300 runs, both encoders): yaw 15/20/25/30/35/40 -> 240/285/288/295/284/282; camera knocked
+//   3 deg outward + self-check: 187/262/288/292/292/289. Auto-calibration still measures the true value.
+constexpr double CAM_YAW_LEFT_DEG  = -30.0;
+constexpr double CAM_YAW_RIGHT_DEG = +30.0;
 constexpr double CAM_ROLL_DEG   = 90.0;  // 90 = sensor sideways (portrait, 74 deg axis vertical); 0 = landscape.
-                                         //   If everything comes out mirrored up/down in calibration, use -90.
-// Optional: tape-measured lens position overrides the mount model (set true once measured).
-constexpr bool   CAM_POS_MEASURED = false;
-constexpr double CAM_X_MEAS_IN = 7.87, CAM_Y_MEAS_IN = 6.14, CAM_HEIGHT_MEAS_IN = 20.28;  // lens centre (current side)
+                                         //   If auto-calibration will not converge, try -90 (cable on the other side).
+// The tape-measured lens position is used (mirrored in Y if CAM_SIDE is switched).
+constexpr bool   CAM_POS_MEASURED = true;
+constexpr double CAM_X_MEAS_IN      = BASE_FRONT_X_IN - MEAS_LENS_BEHIND_FRONT_CM / 2.54;   // 4.75 in ahead of the drive axle
+constexpr double CAM_Y_MEAS_IN      = CAM_SIDE * MEAS_LENS_OFF_CENTRE_CM / 2.54;            // -7.48 in (right)
+constexpr double CAM_HEIGHT_MEAS_IN = MEAS_LENS_UP_CM / 2.54;                              // 19.45 in
+// Old tee-plug mount model (lensFromMount in mount.hpp) -- only used if CAM_POS_MEASURED = false.
+constexpr double TEE_X_IN        = 6.375;   // riser centre ahead of the drive axle (old CAD)
+constexpr double TEE_Y_IN        = 6.6875;  // riser centre out from the centreline
+constexpr double PLUG_RIM_Z_IN   = 18.9;
+constexpr double PITCH_PIVOT_ABOVE_RIM_IN = 2.125;
+constexpr double LENS_FWD_OF_PIVOT_IN = 1.65;
+constexpr double LENS_UP_OF_PIVOT_IN  = 0.60;
+
+// ---------------- AUTO-CALIBRATION RESULTS: one per corner (paste from camera_test "A" run on THAT corner) ----------------
+// The camera moves to the other front corner depending on the quadrant. Calibrate it once on EACH corner and paste
+// both blocks; after that switching corners = move the camera + change CAM_SIDE (nothing else).
+// When valid, a block REPLACES the tape-measured position and the pitch / yaw / roll for that corner.
+constexpr bool   CAL_RIGHT_VALID = false;
+constexpr double CAL_RIGHT_X_IN = 0.0, CAL_RIGHT_Y_IN = 0.0, CAL_RIGHT_Z_IN = 0.0;
+constexpr double CAL_RIGHT_PITCH_DEG = 0.0, CAL_RIGHT_YAW_DEG = 0.0, CAL_RIGHT_ROLL_DEG = 0.0;
+constexpr bool   CAL_LEFT_VALID = false;
+constexpr double CAL_LEFT_X_IN = 0.0, CAL_LEFT_Y_IN = 0.0, CAL_LEFT_Z_IN = 0.0;
+constexpr double CAL_LEFT_PITCH_DEG = 0.0, CAL_LEFT_YAW_DEG = 0.0, CAL_LEFT_ROLL_DEG = 0.0;
 
 // ---------------- Field (from Field.step / Aug 23 2026 drawings) ----------------
 constexpr double TABLE_TAG_Z_IN       = 3.625; // table-top tag plane height
@@ -156,66 +224,151 @@ constexpr double TAG_QUAD_IN          = 4.25;  // white inner square = detection
 constexpr double WALL_TAG_CENTER_Z_IN = 9.0;   // wall tag center height
 constexpr double PLATE_DIAMETER_IN    = 10.5;  // Appendix E
 
-// ---------------- FOREARM DECAL: camera self-check (replaces the side-link flags) ----------------
-// No AprilTags on the robot (hub). Printed paper glued on = decal (hub, Nov 2026), allowed as long as it does
-// not distract or confuse other teams; rule 1.3.2.3.B lets decal colour be used functionally. Hub-confirmed
-// colours: CYAN #00E5FF, MAGENTA #FF00A0, ORANGE #FF6600, VIOLET #7F00FF.
-// One 2.0 x 2.0 in decal on EACH side face of ForeArm V2 (the 2.0 in wide bar): 2x2 squares of 0.85 in with
-// 0.10 in black border and gutter. The LEFT-corner camera sees only the LEFT face, the RIGHT camera only
-// the RIGHT face. The two faces carry MIRROR-IMAGE layouts, so the decal's handedness in the image tells
-// which face (= which corner) the camera is really looking at.
-// Self-check: arm to ARM_CAMCHECK_DEG (always arriving from ABOVE so gear backlash takes up the same way),
-// average a few frames, solve pitch / yaw / roll change vs the baseline recorded right after calibration.
-// LIMIT (tools/view_study.py): from the camera, an arm-angle error looks almost exactly like a camera
-// pitch error (1 deg of arm ~ 0.7 deg of pitch). Yaw and roll are clean. Teach the pot LEVEL carefully
-// (phone level on the forearm) -- the check is only as good as the pot's LEVEL reading.
-constexpr bool    USE_DECAL_REF  = false;             // true after camera_test baseline (A) is pasted below
+// ---------------- ARM GEOMETRY (Arm.stl, Nov 28 2026: two 1/2 in arm plates + flat brace) ----------------
+// Robot frame from the CAD: CAD -Y = forward, CAD +X = robot left, mm. Drive axle at CAD (0, 0), floor at Z 0.
+constexpr double  ARM_PIVOT_X_IN = 8.482, ARM_PIVOT_Z_IN = 12.394;  // axle 2 (arm pivot, carries the arm gear)
+constexpr double  FOREARM_LEN_IN = 11.75;             // axle 2 -> axle 3 (FlapJack) hole centres
+constexpr double  ARM_PLATE_INNER_Y_IN = 2.875;       // inner faces of the two arm plates (+/-), 5.75 in apart
+constexpr double  ARM_PLATE_OUTER_Y_IN = 3.375;       // outer faces (+/-)
+constexpr double  ARM_BAR_HALF_IN = 1.0;              // the arm bar is 2.0 in wide, centred on the axle line
+constexpr double  BRACE_S0_IN = 4.22, BRACE_S1_IN = 9.23;   // brace between the plates, along the arm from axle 2
+constexpr double  BRACE_TOP_T_IN = 0.25;              // 1/2 in brace centred on the axle line -> top face 0.25 above it
+
+// ---------------- ARM MARKERS: camera auto-calibration + match-start self-check ----------------
+// No AprilTags on the robot (hub). Printed paper glued on = decal (hub, Nov 2026); rule 1.3.2.3.B lets decal
+// colour be used functionally. Hub-confirmed colours: CYAN #00E5FF, MAGENTA #FF00A0, ORANGE #FF6600, VIOLET #7F00FF.
+// THREE marker groups, all on the arm, all in the same 4 colours (no new colours needed: the colour ORDER of the
+// new parts was chosen so two blocks of the same colour are always >= 32 px apart in the picture for yaw 15-30,
+// pitch 45-53, arm -10..+10 -- the matcher lines the whole pattern up first, then needs only 14 px).
+//  * OLD FOREARM DECALS (2, already glued): the 2.0 in 2x2 decals of 0.85 in squares, RIGHT-FACE decal on the RIGHT
+//    plate's OUTER face, LEFT-FACE decal on the LEFT plate's OUTER face, centre OLD_DECAL_ALONG_IN from axle 2,
+//    centred across the 2 in bar (ASSUMED -- measure where they really are and fix the 3 numbers below).
+//    From the corner the outer face is seen ~75 deg edge-on: the CAD study gives ~18 x 4 px boxes, so the sensor
+//    may or may not report them. They are used whenever they are seen.
+//  * BRACE PANEL (0, new): 5.0 x 5.0 in black panel on the TOP of the brace, pushed against the LEFT plate and flush
+//    with both brace ends (leaves 0.75 in on the right for the FlapJack belt). Four blocks 2.075 x 1.275 in.
+//    Seen by BOTH corners; flat and facing up, so it is big in the picture (~20 x 32 px).
+//  * STRIP (1, new): 6.78 x 0.75 in black strip on the INNER face of the plate FARTHER from the camera, bottom edge
+//    on the brace top, starting at the brace's axle-2 end. Four blocks 1.2 x 0.6 in spread 4.8 in along the arm.
+//    For the RIGHT camera = LEFT plate. NO mirrored strip for the LEFT camera: the FlapJack belt runs 0.1-0.6 in in
+//    front of the RIGHT plate's inner face, right through the strip's band (CAD: lines at t 0.5-0.8 all hidden), so a
+//    LEFT-corner camera uses the brace panel + the old LEFT-FACE decal (8 blocks; tested, see README).
+// Print the new parts: tools/make_marker_sheet.py -> LINKS_arm_markers_letter.pdf.
+// Positions in ARM terms: s = along the arm from axle 2, t = across it in the arm's plane (+ = up when the arm is
+// level), y = robot left. ls / lw = printed block size along s / across (y for the panel, t for side faces).
+struct ArmMarker { double s, t, y; int color; int panel; double ls, lw; };
 constexpr int     COL_CYAN = 1, COL_MAGENTA = 2, COL_ORANGE = 3, COL_VIOLET = 4;   // AI Vision colour ids
-constexpr uint8_t COLOR_RGB[4][3] = {{0, 229, 255}, {255, 0, 160}, {255, 102, 0}, {127, 0, 255}};  // ids 1..4: TEACH
-                                                      //   from the PRINTED decal in the AI Vision Utility
-constexpr float   COLOR_HUE_RANGE = 10.0f;            // 1..40; field colours are muted, keep tight
-constexpr float   COLOR_SAT_RANGE = 0.35f;            // 0.1..1
-constexpr double  ARM_PIVOT_X_IN = 6.0, ARM_PIVOT_Z_IN = 13.4;  // axle 2 (ForeArm V2 STL hole; MEASURE Z)
-constexpr double  FOREARM_LEN_IN = 11.75;             // axle 2 -> axle 3 hole centres (ForeArm V2 STL)
-constexpr double  FOREARM_FACE_Y_LEFT_IN  = 0.5;      // left face of the 1/2 in plate (+Y)  (STL: plate Y 0..0.5)
-constexpr double  FOREARM_FACE_Y_RIGHT_IN = 0.0;      // right face
-constexpr double  DECAL_ALONG_IN = 9.0;   // decal centre, along the forearm from axle 2 (keeps 1.2 in clear of axle 3) (MEASURE)
-constexpr double  DECAL_PERP_IN  = 0.0;   // decal centre above the axle2-axle3 line (0 = centred on the 2 in bar) (MEASURE)
-constexpr double  DECAL_PITCH_IN = 0.95;  // square centre spacing = 0.85 square + 0.10 gutter
-// Layout in ARM terms, index k: 0 = axle-2 end / top edge, 1 = axle-3 end / top edge,
-//                               2 = axle-2 end / bottom edge, 3 = axle-3 end / bottom edge
-// ("top edge" = the edge that is up when the arm points straight forward and level).
-constexpr int     DECAL_LEFT[4]  = {COL_CYAN, COL_MAGENTA, COL_ORANGE, COL_VIOLET};
-constexpr int     DECAL_RIGHT[4] = {COL_VIOLET, COL_ORANGE, COL_MAGENTA, COL_CYAN};
-constexpr double  ARM_CAMCHECK_DEG = 0.0; // camera self-check pose = arm LEVEL (same as the driver's B+Dup PLATE CARRY and the
-                                          //   auto start pose). Decal in view at 0 deg for pitch 20-35 / yaw 15-30 (~15 px squares)
-constexpr double  ARM_CAMCHECK_FROM_ABOVE_DEG = 6.0;  // go this far above CAMCHECK first, then come down onto it (pot gear backlash)
+constexpr int     PANEL_BRACE = 0, PANEL_STRIP = 1, PANEL_OLD_DECAL = 2;          // 1 and 2 lie on a side face
+constexpr double  BR_S = 6.725, BR_DS = 1.1125, BR_DY = 0.7125, BR_LS = 2.075, BR_LW = 1.275;   // brace blocks
+constexpr double  ST_T = 0.63, ST_LS = 1.2, ST_LW = 0.6;                                        // strip blocks
+constexpr double  OLD_DECAL_ALONG_IN = 9.0;   // old decal centre from axle 2 (ASSUMED: the v4 instructions) (MEASURE)
+constexpr double  OLD_DECAL_PERP_IN  = 0.0;   // above the axle line (0 = centred on the 2 in bar)            (MEASURE)
+constexpr double  OLD_DECAL_FACE_Y_IN = ARM_PLATE_OUTER_Y_IN;   // outer faces (+ left / - right)          (CHECK)
+constexpr double  OLD_P = 0.475, OLD_SQ = 0.85;   // square centre offset (0.95 pitch / 2), square size
+constexpr int     MAX_MARKERS = 12;
+// Camera on the RIGHT corner: brace panel + strip on the LEFT plate's inner face + old RIGHT-FACE decal.
+constexpr ArmMarker MARKERS_RIGHT_CAM[MAX_MARKERS] = {
+  {BR_S - BR_DS, BRACE_TOP_T_IN, +BR_DY, COL_CYAN,    PANEL_BRACE, BR_LS, BR_LW},   // 0 brace, axle-2 end, left
+  {BR_S + BR_DS, BRACE_TOP_T_IN, +BR_DY, COL_MAGENTA, PANEL_BRACE, BR_LS, BR_LW},   // 1 brace, axle-3 end, left
+  {BR_S - BR_DS, BRACE_TOP_T_IN, -BR_DY, COL_ORANGE,  PANEL_BRACE, BR_LS, BR_LW},   // 2 brace, axle-2 end, right
+  {BR_S + BR_DS, BRACE_TOP_T_IN, -BR_DY, COL_VIOLET,  PANEL_BRACE, BR_LS, BR_LW},   // 3 brace, axle-3 end, right
+  {5.6,  ST_T, +ARM_PLATE_INNER_Y_IN, COL_MAGENTA, PANEL_STRIP, ST_LS, ST_LW},       // 4 strip, from the axle-2 end
+  {7.2,  ST_T, +ARM_PLATE_INNER_Y_IN, COL_ORANGE,  PANEL_STRIP, ST_LS, ST_LW},       // 5
+  {8.8,  ST_T, +ARM_PLATE_INNER_Y_IN, COL_VIOLET,  PANEL_STRIP, ST_LS, ST_LW},       // 6
+  {10.4, ST_T, +ARM_PLATE_INNER_Y_IN, COL_CYAN,    PANEL_STRIP, ST_LS, ST_LW},       // 7
+  // old RIGHT-FACE decal (v4 DECAL_RIGHT): axle-2/top VIOLET, axle-3/top ORANGE, axle-2/bottom MAGENTA, axle-3/bottom CYAN
+  {OLD_DECAL_ALONG_IN - OLD_P, OLD_DECAL_PERP_IN + OLD_P, -OLD_DECAL_FACE_Y_IN, COL_VIOLET,  PANEL_OLD_DECAL, OLD_SQ, OLD_SQ},
+  {OLD_DECAL_ALONG_IN + OLD_P, OLD_DECAL_PERP_IN + OLD_P, -OLD_DECAL_FACE_Y_IN, COL_ORANGE,  PANEL_OLD_DECAL, OLD_SQ, OLD_SQ},
+  {OLD_DECAL_ALONG_IN - OLD_P, OLD_DECAL_PERP_IN - OLD_P, -OLD_DECAL_FACE_Y_IN, COL_MAGENTA, PANEL_OLD_DECAL, OLD_SQ, OLD_SQ},
+  {OLD_DECAL_ALONG_IN + OLD_P, OLD_DECAL_PERP_IN - OLD_P, -OLD_DECAL_FACE_Y_IN, COL_CYAN,    PANEL_OLD_DECAL, OLD_SQ, OLD_SQ}};
+constexpr int N_MARKERS_RIGHT_CAM = 12;
+// Camera on the LEFT corner: brace panel + old LEFT-FACE decal (v4 DECAL_LEFT: C, M, O, V).
+constexpr ArmMarker MARKERS_LEFT_CAM[MAX_MARKERS] = {
+  MARKERS_RIGHT_CAM[0], MARKERS_RIGHT_CAM[1], MARKERS_RIGHT_CAM[2], MARKERS_RIGHT_CAM[3],
+  {OLD_DECAL_ALONG_IN - OLD_P, OLD_DECAL_PERP_IN + OLD_P, +OLD_DECAL_FACE_Y_IN, COL_CYAN,    PANEL_OLD_DECAL, OLD_SQ, OLD_SQ},
+  {OLD_DECAL_ALONG_IN + OLD_P, OLD_DECAL_PERP_IN + OLD_P, +OLD_DECAL_FACE_Y_IN, COL_MAGENTA, PANEL_OLD_DECAL, OLD_SQ, OLD_SQ},
+  {OLD_DECAL_ALONG_IN - OLD_P, OLD_DECAL_PERP_IN - OLD_P, +OLD_DECAL_FACE_Y_IN, COL_ORANGE,  PANEL_OLD_DECAL, OLD_SQ, OLD_SQ},
+  {OLD_DECAL_ALONG_IN + OLD_P, OLD_DECAL_PERP_IN - OLD_P, +OLD_DECAL_FACE_Y_IN, COL_VIOLET,  PANEL_OLD_DECAL, OLD_SQ, OLD_SQ},
+  MARKERS_RIGHT_CAM[0], MARKERS_RIGHT_CAM[0], MARKERS_RIGHT_CAM[0], MARKERS_RIGHT_CAM[0]};   // (unused fill)
+constexpr int N_MARKERS_LEFT_CAM = 8;
+
+constexpr bool    USE_DECAL_REF  = false;             // true after camera_test A (auto-cal + baseline) is pasted below
+// AI VISION COLOUR SIGNATURES (ids 1..4). The sensor does NOT keep VEXcode's training: every program sends its own
+// colours at start-up (set_color). These start as the PRINT's hex values, which the camera never sees exactly under
+// real light -- that is why the squares VEXcode found are missed until these are copied over. TO COPY FROM VEXCODE:
+// open the old VEXcode project, look at the generated device code (C++ project: robot-config / the "Robot
+// Configuration" block at the top of main.cpp; Blocks: the code viewer) for lines like
+//     aivision::colordesc AIVision1__CYAN(1, 30, 170, 210, 12.00, 0.28);
+// and copy (red, green, blue, hue range, saturation range) into the matching row below, by COLOUR not by number.
+// Or teach new ones in the VEXcode AI Vision Utility (it only needs the sensor plugged in) and copy those numbers.
+// camera_test prints what the sensor holds and lets you widen the ranges live (RIGHT = colour view).
+struct VisColor { uint8_t r, g, b; float hue_range, sat_range; };   // hue_range 1..40, sat_range 0.1..1
+constexpr VisColor VISION_COLORS[4] = {
+  {0,   229, 255, 10.0f, 0.35f},   // 1 CYAN     (print #00E5FF)   TEACH
+  {255, 0,   160, 10.0f, 0.35f},   // 2 MAGENTA  (print #FF00A0)   TEACH
+  {255, 102, 0,   10.0f, 0.35f},   // 3 ORANGE   (print #FF6600)   TEACH
+  {127, 0,   255, 10.0f, 0.35f}};  // 4 VIOLET   (print #7F00FF)   TEACH
+// Self-check at the match start: arm to ARM_CAMCHECK_DEG (arriving from ABOVE so gear backlash takes up the same
+// way), average a few frames, solve the pitch / yaw / roll change vs the baseline recorded right after
+// auto-calibration. LIMIT: an arm-angle (pot LEVEL) error still looks like a camera pitch error -- every marker is on
+// the arm. Teach the pot LEVEL with a phone level.
+constexpr double  ARM_CAMCHECK_DEG = 0.0; // = B+Dup PLATE CARRY and the auto start pose: all 12 markers in view (CAD study)
+constexpr double  ARM_CAMCHECK_FROM_ABOVE_DEG = 6.0;  // go this far above CAMCHECK first, then come down onto it
 constexpr double  CAMCHECK_SETTLE_DEG = 1.0;           // arm within this of CHECK ...
 constexpr int     CAMCHECK_SETTLE_MS  = 250;           // ... for this long before frames are used
 constexpr int     CAMCHECK_FRAMES     = 20;            // good frames to average (~0.7 s at 30 fps)
-constexpr bool    DECAL_SOLVE_ROLL = true;          // true: solve pitch + yaw + roll (needs ~20 frames: the decal is
-                                                    //   small, so roll is the noisiest). false: pitch + yaw only --
-                                                    //   only if camera_test shows roll never moves.
+constexpr bool    DECAL_SOLVE_ROLL = true;             // solve pitch + yaw + roll (the strip makes roll well-defined)
 constexpr int     CAMCHECK_TIMEOUT_MS = 2500;          // give up (keep the last correction) after this
-constexpr bool    SELFCHECK_ON_START = true;        // Y+Dleft / Y+Dright: self-check first, then start the Dining Room auto
-// Baseline (camera_test A, arm at CAMCHECK, right after calibration): the 4 square centres + the arm angle
-constexpr double  REF_DECAL_U[4] = {0, 0, 0, 0};
-constexpr double  REF_DECAL_V[4] = {0, 0, 0, 0};
-constexpr double  REF_DECAL_DEG  = 0;
-constexpr double  REF_SEARCH_PX  = 45.0;   // look for each colour within this of where it should be
-constexpr double  REF_ARM_WINDOW_DEG = 6.0; // use the decal only with the arm this close to the baseline angle
+constexpr bool    SELFCHECK_ON_START = true;           // Y+Dleft / Y+Dright: self-check first, then the Dining Room auto
+constexpr int     MARK_MIN_SOLVE = 4;                  // markers needed for a solution
+// Baselines, one per corner (camera_test A, arm at CAMCHECK, right after auto-calibration): marker centres in that
+// corner's marker order (0,0 = not seen) + the arm angle. The self-check uses the one for CAM_SIDE.
+constexpr double  REF_RIGHT_U[MAX_MARKERS] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr double  REF_RIGHT_V[MAX_MARKERS] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr double  REF_RIGHT_DEG = 0;
+constexpr double  REF_LEFT_U[MAX_MARKERS]  = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr double  REF_LEFT_V[MAX_MARKERS]  = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr double  REF_LEFT_DEG  = 0;
+constexpr double  REF_SEARCH_PX  = 14.0;   // after the whole pattern is lined up, each block must be this close
+constexpr double  ALIGN_SEARCH_PX = 90.0;  // how far the whole pattern may have moved (the shift search)
+constexpr double  REF_ARM_WINDOW_DEG = 6.0; // use the markers only with the arm this close to the baseline angle
 constexpr double  REF_MAX_DEG    = 10.0;    // ignore a correction bigger than this (bad detection)
-constexpr double  REF_MAX_RMS_PX = 2.5;     // ignore a frame whose 4 squares don't fit the solution this well
+constexpr double  REF_MAX_RMS_PX = 2.5;     // ignore a frame whose blocks don't fit the solution this well
 constexpr bool    COLORS_OFF_IN_APPROACH = true;   // colour detection only during the self-check / early run
+// Auto-calibration (camera_test A): the arm visits these angles (from above), averages AUTOCAL_FRAMES per pose,
+// then solves the lens position + pitch / yaw / roll so the CAD marker positions land on the seen blocks.
+// CAD study: at -10 the brace's axle-2-end blocks are hidden, at +20 most of the strip is -- 4 poses keep >= 14
+// sightings even for a LEFT-corner camera that sees only the brace panel.
+constexpr int     AUTOCAL_N_POSES = 4;
+constexpr double  AUTOCAL_POSES_DEG[AUTOCAL_N_POSES] = {-10.0, 0.0, 10.0, 20.0};
+constexpr int     AUTOCAL_FRAMES     = 30;
+constexpr double  AUTOCAL_SIG_PX     = 1.0;    // block-centre noise after averaging (1-sigma)
+constexpr double  AUTOCAL_PRIOR_POS_IN  = 1.0; // how much we trust the tape measure (1-sigma)
+constexpr double  AUTOCAL_PRIOR_ANG_DEG = 15.0;// ... and the angle measurements (weak)
+constexpr double  AUTOCAL_MAX_RMS_PX = 2.5;    // reject the result if the blocks don't fit this well
+constexpr int     AUTOCAL_MIN_OBS    = 10;     // block sightings (over all poses) needed
 
-// ---------------- Where the plate sits on the robot ----------------
-// Plate center (when ready to drop) in robot frame. Measure on YOUR robot.
-constexpr double PLACE_X_IN = 19.0;   // ESTIMATE (Main_Robot_261108.stl: 14 in arm lowered ~43 deg to carry at 4 in). MEASURE!
-constexpr double PLACE_Y_IN = 0.0;
-// Height of the plate's underside while carried on the FINAL approach.
-// The plate blocks the camera's view of the table -- the lower you carry it,
-// the later the tag disappears (see Section 6). Just clear the table top.
-constexpr double PLATE_CARRY_Z_IN = 4.75;   // TOP of the plate rim while carried (bottom ~4.0 in)
+// ---------------- PLATE HOLDER: the plate hangs from its PVC stem (Nov 28 2026) ----------------
+// The game plate (10.5 in Mainstays plate + 1/2 in PVC stem + cap, Appendix E) hangs from the FlapJack fork: the fork
+// slot goes around the stem under the cap, and the claw servo's hook holds the cap down. The fork slot is open at
+// the front, so after the plate is set down the fork is lowered off the cap and the robot BACKS OUT of the stem.
+//   * Measured: with the arm AND FlapJack level, the stem centre is 24.27 in ahead of the drive axle.
+//   * Measured: the plate's bottom centre hangs 13.7 cm (5.39 in) below the point where the cap sits on the fork.
+//   * CAD: the fork's top surface is 0.95 in below axle 3 (FlapJack kept level).
+constexpr double PLATE_STEM_X_AT_LEVEL_IN = 24.27;                      // measured (arm 0, FJ 0)
+constexpr double PLATE_HOOK_AHEAD_OF_AXLE3_IN = PLATE_STEM_X_AT_LEVEL_IN - (ARM_PIVOT_X_IN + FOREARM_LEN_IN);  // 4.04
+constexpr double PLATE_HOOK_BELOW_AXLE3_IN = 0.95;                      // CAD fork top (MEASURE)
+constexpr double PLATE_HOOK_Y_IN = 0.0;    // stem sideways from the robot centreline (CAD fork centre is +0.29: MEASURE)
+constexpr double PLATE_HANG_IN = 13.7 / 2.54;                           // hook -> plate bottom centre, 5.39 in
+constexpr double PLATE_RIM_H_IN = 0.75;    // plate bottom -> rim top (MEASURE the plate)
+constexpr double TABLE_TOP_Z_IN = 3.625;   // = TABLE_TAG_Z_IN (tags lie on the table top)
+// Where the plate centre is when it is set down (robot frame). From the geometry at ARM_AUTO_PLACE_DEG:
+//   8.48 + 11.75 cos(-11.9) + 4.04 = 24.0 in.  (Was 19.0 for the old plate-on-fork arm.)  plate_test checks this.
+constexpr double PLACE_X_IN = 24.0;
+constexpr double PLACE_Y_IN = PLATE_HOOK_Y_IN;
+// TOP of the plate rim while carried on the FINAL approach (ARM_AUTO_CARRY_DEG): bottom 4.375 + rim 0.75.
+// The plate blocks the camera's view of the table -- the lower you carry it, the later the tag disappears.
+constexpr double PLATE_CARRY_Z_IN = 5.125;
 constexpr double TAG_OUTER_HALF_IN = 3.83;  // Circle21h7 data bits reach 4.5 modules (0.85 in) from the centre
 
 // ---------------- Drive + motion model ----------------
@@ -265,6 +418,11 @@ constexpr double BACKOUT_DIST_IN = 8.0;
 constexpr bool   USE_IR_ENCODER     = true;    // left wheel: receiver on G, emitter on H (decal from make_wheel_decal.py)
 constexpr bool   USE_RIGHT_ENCODER  = true;    // right wheel: receiver on E, emitter on F
 constexpr char   ADI_ENC_RIGHT_RX   = ADI_IR_RX_RIGHT;
+// Receiver output type -- find out with ir_test (A switches DIGITAL / ANALOG live): if DIGITAL never changes as the
+// stripes pass but ANALOG shows a span of several hundred counts, set IR_ANALOG = true. (tracker/ir_counter.hpp)
+constexpr bool   IR_ANALOG           = false;
+constexpr int    IR_MIN_SPAN         = 150;   // analog: dark-to-light span needed before edges are counted
+constexpr int    IR_DEBOUNCE_SAMPLES = 2;     // a new state must be seen this many 1 ms samples in a row
 constexpr double WHEEL_DIAM_IN      = 10.0;
 constexpr int    ENC_STRIPES        = 24;    // black stripes around the circle (24 black + 24 white bands)
 // Where on the wheel face the IR sensor looks. Does NOT change the distance math
@@ -276,7 +434,9 @@ constexpr double ENC_DISC_PER_WHEEL = 1.0;   // disc revs per wheel rev (1.0 = d
 constexpr double SIG_ENC_FRAC       = 0.08;  // wheel slip/scrub on the sled (1-sigma, fraction of |v|)
 constexpr double SIG_ENC_V_MIN      = 0.4;   // in/s
 constexpr double SIG_ENC_W_MIN      = 0.08;
-constexpr double ENC_W_BLEND_S      = 0.30;  // both-wheel mode: smoothing of the measured turn rate
+constexpr double ENC_W_BLEND_S      = 0.05;  // both-wheel mode: smoothing of the measured turn rate. Was 0.30: that lag
+                                             //   ALWAYS left the heading behind in the right-hand pivot -> the -1.8..-2 in
+                                             //   lateral bias (the old "open item"). Sim Nov 28: 145 -> 285 / 300.
 constexpr double ENC_W_TRUST        = 0.5;   // 0 = turn rate from model only, 1 = from ticks only  // rad/s
 // inches of wheel travel per counted edge (both edges of every stripe counted)
 constexpr double ENC_IN_PER_EDGE = 3.14159265358979 * WHEEL_DIAM_IN / (2.0 * ENC_STRIPES * ENC_DISC_PER_WHEEL);
