@@ -1,4 +1,4 @@
-// main.cpp -- LINKS 701 FULL robot program (PROS 4, v5e: pots + IR encoders + camera): driver controls v2 + Dining Room auto + camera self-check.
+// main.cpp -- LINKS 701 FULL robot program (PROS 4, v5l Dec 3 2026; v5e: pots + IR encoders + camera): driver controls v2 + Dining Room auto + camera self-check.
 // Controls follow Best_2026_Controller_Controls_v2.xlsx (the controls group's sheet). Summary:
 //   Left stick   : full-speed one-stick arcade (has priority)   Right stick : ~1/2-speed arcade
 //   L1 / L2      : arm up / down (holds)                         R1 / R2     : FlapJack tip up / down (holds)
@@ -61,6 +61,8 @@ static bool anyPressed() { for (int i = 0; i < NBTN; ++i) if (pressed[i]) return
 // ------------------------------ controller screen text ------------------------------
 static char line1[20] = "Ready", line3[20] = "";
 static std::uint32_t line3Until = 0;
+// Shown on the Brain (top line) and the controller at start-up: proves which program is really running.
+static const char* BUILD_TAG = "v5l 12/03";
 static void say(const char* s) { std::snprintf(line1, sizeof line1, "%s", s); }
 static void warn(const char* s, int ms = 3000) { std::snprintf(line3, sizeof line3, "%s", s); line3Until = pros::millis() + ms; }
 
@@ -487,8 +489,10 @@ void initialize() {
     }
     static pros::Task enc(encoderTask, "ir-enc");
   }
+  pros::screen::print(pros::E_TEXT_MEDIUM, 0, "BUILD %s  drive ports L %d  R %d", BUILD_TAG, cfg::PORT_LEFT_DRIVE, cfg::PORT_RIGHT_DRIVE);
   pros::screen::print(pros::E_TEXT_MEDIUM, 1, "LINKS 701 ready  camera %s corner, lens X %.1f Y %+.1f Z %.1f",
                       cfg::CAM_SIDE > 0 ? "LEFT" : "RIGHT", CAM.xoff, CAM.yoff, CAM.height);
+  warn(BUILD_TAG, 4000);   // controller line 3 shows the build for 4 s
 }
 
 void disabled() {}
@@ -622,6 +626,9 @@ void opcontrol() {
       pros::screen::print(pros::E_TEXT_MEDIUM, 6, "claw cmd %4d rc %d err %d  log %s   ", servoLastCmd,
                           servoLastRc == PROS_ERR ? -1 : servoLastRc, servoLastErr, logFile ? "ON" : "off");
       if (t.state == AutoState::ABORT) pros::screen::print(pros::E_TEXT_MEDIUM, 7, "abort: %-30s", t.abortReason);
+      else pros::screen::print(pros::E_TEXT_MEDIUM, 7, "stick LY %4d LX %4d  -> drive L %+5d R %+5d mV   ",   // left UP: L, R both +
+                               master.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_Y), master.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_X),
+                               (int)lastLeftMv, (int)lastRightMv);
     }
     if (line3[0] && pros::millis() > line3Until) line3[0] = 0;
     switch (loop % 15) {                                      // controller: one line per 50 ms
