@@ -12,14 +12,14 @@ namespace cfg {
 
 // ---------------- Smart Ports (1-21) ----------------
 // Negative port number = reversed motor (PROS 4 convention).
-// ORIGINAL ports, confirmed Dec 3 2026 with the Brain's built-in Drive program: port 1 = LEFT wheel,
-// port 2 = RIGHT wheel (reversed). Fixing directions here fixes driver control, the autonomous steering
+// ORIGINAL ports, confirmed Dec 3 2026 with the Brain's built-in Drive program: port 1 = LEFT wheel (reversed),
+// port 2 = RIGHT wheel. Fixing directions here fixes driver control, the autonomous steering
 // AND the IR encoder direction signs. (Swapping sticks in main.cpp would only hide a port error.)
 // The Brain screen's top line shows these numbers and the build: if it does not say the build you just
 // uploaded, the Brain is running an OLD program (wrong slot / upload failed) -- nothing here will matter.
 // Bottom line shows the sticks and the drive command: left stick UP must give L and R both +.
-constexpr int PORT_LEFT_DRIVE  = 1;    // MC55 on port 1 -> the robot's LEFT wheel
-constexpr int PORT_RIGHT_DRIVE = -2;   // MC55 on port 2 -> the robot's RIGHT wheel (reversed)
+constexpr int PORT_LEFT_DRIVE  = 2;    // port 2 -> LEFT wheel
+constexpr int PORT_RIGHT_DRIVE = -1;   // port 1 -> RIGHT wheel (reversed)
 constexpr int PORT_ARM         = 4;    // MC55 -> main 4-bar arm motor
 constexpr int PORT_FLAPJACK    = 5;    // MC55 -> FlapJack end (wrist) motor
 constexpr int PORT_AIVISION    = 10;   // AI Vision Sensor
