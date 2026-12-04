@@ -35,6 +35,11 @@ is +0.29 in), PLATE_RIM_H_IN, fork drop.
 BENCH TESTS (v5j): pot_test v5 and ir_test v5 now build from THIS include/tracker/ (same config.hpp, same code paths).
 IR: the edge counting moved to tracker/ir_counter.hpp (digital or analog receiver, config.hpp IR_ANALOG, 2-sample
 debounce); the match program and ir_test both use it. Laptop: test/ir_counter_test.cpp.
+IR SPEED LIMIT (Dec 2026): with the spot on a black/white boundary the reading flickered and counted turns faster
+than the motor can spin. Now (config.hpp IR_MAX_WHEEL_RPM = 43, 48 edges/rev) a reading must hold for 14.5 ms (half
+an edge-time at free speed) before it counts, edges are counted no faster than one per 29.07 ms (a sooner one waits,
+it is not lost), and a flicker burst that ends where it started counts nothing. EdgeCounter.flicker tallies the
+ignored changes. The ir_test bench program (IR-Test branch) has its own config copy: bring these over to test there.
 
 AI VISION COLOURS (v5h): the sensor does not keep VEXcode's training -- each program sends its own colours at start-up.
 Ours were the print's hex values (never seen exactly under real light), and the match program only sent them when

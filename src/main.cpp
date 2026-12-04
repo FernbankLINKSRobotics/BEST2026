@@ -118,7 +118,7 @@ static void driverDrive() {
 class IrWheelCounter {
  public:
   explicit IrWheelCounter(char port) : in_(port, cfg::IR_ANALOG ? pros::E_ADI_ANALOG_IN : pros::E_ADI_DIGITAL_IN) {}
-  void poll(int dirSign) { ec_.feed(in_.get_value(), dirSign); }
+  void poll(int dirSign) { ec_.feed(in_.get_value(), dirSign, (long)pros::millis()); }   // real time: delay(1) can stretch
   long count() const { return ec_.count; }
  private:
   pros::adi::Port in_;

@@ -449,9 +449,18 @@ constexpr char   ADI_ENC_RIGHT_RX   = ADI_IR_RX_RIGHT;
 // stripes pass but ANALOG shows a span of several hundred counts, set IR_ANALOG = true. (tracker/ir_counter.hpp)
 constexpr bool   IR_ANALOG           = false;
 constexpr int    IR_MIN_SPAN         = 150;   // analog: dark-to-light span needed before edges are counted
-constexpr int    IR_DEBOUNCE_SAMPLES = 2;     // a new state must be seen this many 1 ms samples in a row
 constexpr double WHEEL_DIAM_IN      = 10.0;
 constexpr int    ENC_STRIPES        = 24;    // black stripes around the circle (24 black + 24 white bands)
+// SPEED LIMIT on the counting (Dec 2026): with the IR spot over a black/white boundary the reading flickers and used
+// to count turns faster than the motor can spin. Every counted edge must be physically possible:
+//   * a new reading must stay put for IR_MIN_STABLE_MS (half an edge-time at full speed) before it can count;
+//   * edges are counted at most every IR_MIN_EDGE_MS (= the motor's free speed); a sooner one waits, it is not lost;
+//   * an edge counts only if the steady reading differs from the last COUNTED one, so a flicker burst that ends on
+//     the side it started from adds nothing.
+constexpr double IR_MAX_WHEEL_RPM   = 43.0;   // drive motor free speed (wheel rpm)
+constexpr int    IR_EDGES_PER_REV   = 48;     // 24 black + 24 white bands = 48 counted edges per wheel revolution
+constexpr double IR_MIN_EDGE_MS     = 60000.0 / (IR_MAX_WHEEL_RPM * IR_EDGES_PER_REV);   // 29.07 ms
+constexpr double IR_MIN_STABLE_MS   = 0.5 * IR_MIN_EDGE_MS;                               // 14.5 ms
 // Where on the wheel face the IR sensor looks. Does NOT change the distance math
 // (that only needs WHEEL_DIAM_IN and ENC_STRIPES) -- it only sets how wide each
 // painted band is, which must be comfortably wider than the IR sensor's spot.
@@ -469,6 +478,7 @@ constexpr double ENC_W_TRUST        = 0.5;   // 0 = turn rate from model only, 1
 constexpr double ENC_IN_PER_EDGE = 3.14159265358979 * WHEEL_DIAM_IN / (2.0 * ENC_STRIPES * ENC_DISC_PER_WHEEL);
 // Width of one painted band at the read radius (on the disc, not the floor).
 constexpr double ENC_BAND_IN = 3.14159265358979 * ENC_READ_RADIUS_IN / ENC_STRIPES;
+static_assert(IR_EDGES_PER_REV == (int)(2 * ENC_STRIPES * ENC_DISC_PER_WHEEL), "IR_EDGES_PER_REV must match the decal");
 static_assert(ENC_BAND_IN >= 3.0 * IR_SPOT_IN,
               "Encoder bands too narrow for the IR spot: use fewer stripes or read farther out");
 
