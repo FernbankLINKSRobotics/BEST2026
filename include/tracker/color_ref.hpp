@@ -9,14 +9,104 @@
 // used functionally. Pure C++ (no PROS).
 #pragma once
 #include <cmath>
+#include <cstdint>
 #include "config.hpp"
 #include "geometry.hpp"
 
 namespace trk {
 
-struct Blob { int color; double u, v, w, h; };
+// One colour box. set = the decal colour set (cfg::PANEL_*) that was loaded in the sensor when it was seen;
+// -1 = untagged (matches any decal; only for old synthetic data).
+struct Blob { int color; double u, v, w, h; int set = -1; };
 using cfg::ArmMarker;
 constexpr int MAXM = cfg::MAX_MARKERS;
+
+// A box can be a block only if it has the block's colour AND came from the block's own decal colour set.
+inline bool sameSig(const Blob& b, const ArmMarker& m) { return b.color == m.color && (b.set < 0 || b.set == m.panel); }
+
+// ---------- box clean-up: join the fragments of one block, drop speckle ----------
+// Same colour + same set boxes that overlap or whose edges are within gapPx become their union box (repeated until
+// nothing changes). Then boxes under minArea px^2 are dropped. In place; returns the new count.
+inline int mergeBlobs(Blob* b, int n, double gapPx = cfg::BLOB_MERGE_GAP_PX, double minArea = cfg::BLOB_MIN_AREA_PX) {
+  bool joined = true;
+  while (joined) {
+    joined = false;
+    for (int i = 0; i < n && !joined; ++i)
+      for (int j = i + 1; j < n; ++j) {
+        if (b[i].color != b[j].color || b[i].set != b[j].set) continue;
+        const double i0 = b[i].u - 0.5 * b[i].w, i1 = b[i].u + 0.5 * b[i].w, j0 = b[j].u - 0.5 * b[j].w, j1 = b[j].u + 0.5 * b[j].w;
+        const double k0 = b[i].v - 0.5 * b[i].h, k1 = b[i].v + 0.5 * b[i].h, l0 = b[j].v - 0.5 * b[j].h, l1 = b[j].v + 0.5 * b[j].h;
+        const double gu = std::fmax(i0, j0) - std::fmin(i1, j1), gv = std::fmax(k0, l0) - std::fmin(k1, l1);  // <= 0: overlap
+        if (gu > gapPx || gv > gapPx) continue;
+        const double u0 = std::fmin(i0, j0), u1 = std::fmax(i1, j1), v0 = std::fmin(k0, l0), v1 = std::fmax(k1, l1);
+        b[i].u = 0.5 * (u0 + u1); b[i].v = 0.5 * (v0 + v1); b[i].w = u1 - u0; b[i].h = v1 - v0;
+        b[j] = b[--n];
+        joined = true;
+        break;
+      }
+  }
+  int m = 0;
+  for (int i = 0; i < n; ++i) if (b[i].w * b[i].h >= minArea) b[m++] = b[i];
+  return m;
+}
+
+// ---------- colour-set cycling: 12 colours through a sensor that holds 7 ----------
+// The program loads one decal's 4 colours into ids 1..4, takes one settled frame, swaps to the next enabled set, ...
+// A FULL frame = the latest boxes of every enabled set (the arm is held still while these are used).
+// hold >= 0 keeps that one set loaded (camera_test tuning view); a full frame is then that set alone.
+struct SetCycle {
+  static constexpr int MAXB = 32;                 // boxes kept per set
+  int loaded = 0, hold = -1;
+  std::uint32_t swapMs = 0;
+  bool fresh[cfg::VIS_N_SETS] = {false};
+  Blob last[cfg::VIS_N_SETS][MAXB];
+  int nLast[cfg::VIS_N_SETS] = {0};
+
+  static int firstEnabled() { for (int s = 0; s < cfg::VIS_N_SETS; ++s) if (cfg::VIS_SET_ENABLED[s]) return s; return 0; }
+  int nextEnabled(int s) const {
+    for (int k = 1; k <= cfg::VIS_N_SETS; ++k) { const int t = (s + k) % cfg::VIS_N_SETS; if (cfg::VIS_SET_ENABLED[t]) return t; }
+    return s;
+  }
+  // Start over with set `first` loaded at time now. Returns the set to load.
+  int reset(std::uint32_t now, int first = -1) {
+    loaded = first >= 0 ? first : hold >= 0 ? hold : firstEnabled();
+    swapMs = now;
+    for (int s = 0; s < cfg::VIS_N_SETS; ++s) { fresh[s] = false; nLast[s] = 0; }
+    return loaded;
+  }
+  // Call with EVERY camera read's colour boxes (their set is overwritten with `loaded`); the settle time, not a
+  // "new picture" test, decides which reads count (a still scene can give identical frames). A read is used only
+  // VIS_SWAP_SETTLE_MS after the last swap / used read, so used reads are always different pictures taken with the
+  // current colours. Returns the set to load now, or -1 = keep the current one.
+  int onFrame(Blob* b, int n, std::uint32_t now) {
+    if (now - swapMs < (std::uint32_t)cfg::VIS_SWAP_SETTLE_MS) return -1;   // may still be the old colours / picture
+    for (int i = 0; i < n; ++i) b[i].set = loaded;
+    n = mergeBlobs(b, n);
+    nLast[loaded] = n < MAXB ? n : MAXB;
+    for (int i = 0; i < nLast[loaded]; ++i) last[loaded][i] = b[i];
+    fresh[loaded] = true;
+    swapMs = now;
+    const int next = hold >= 0 ? hold : nextEnabled(loaded);
+    if (next == loaded) return -1;
+    loaded = next;
+    return next;
+  }
+  bool full() const {
+    if (hold >= 0) return fresh[hold];
+    for (int s = 0; s < cfg::VIS_N_SETS; ++s) if (cfg::VIS_SET_ENABLED[s] && !fresh[s]) return false;
+    return true;
+  }
+  // Copies the full frame (all sets' latest boxes) to out and starts collecting the next one. Returns the count.
+  int take(Blob* out, int maxOut) {
+    int n = 0;
+    for (int s = 0; s < cfg::VIS_N_SETS; ++s) {
+      if (hold >= 0 ? s != hold : !cfg::VIS_SET_ENABLED[s]) continue;
+      for (int i = 0; i < nLast[s] && n < maxOut; ++i) out[n++] = last[s][i];
+      fresh[s] = false;
+    }
+    return n;
+  }
+};
 
 // The self-check baseline pasted in config.hpp for a corner. Returns true if it has enough blocks to be used.
 struct MarkBase { const double* u; const double* v; double deg; };
@@ -55,15 +145,19 @@ inline void markerCorners(double armDeg, const ArmMarker& m, double P[4][3]) {
 
 // Where the sensor's colour box centre should be: the centre of the box around the 4 projected corners
 // (that is what the AI Vision Sensor reports; for big, slanted blocks it is not the projected centre).
-inline bool markerPixel(const CameraModel& c, double armDeg, const ArmMarker& m, Pixel& out) {
+// markerBox also gives the box size (w, h px): for logging a seen box against the expected one.
+inline bool markerBox(const CameraModel& c, double armDeg, const ArmMarker& m, double& u, double& v, double& w, double& h) {
   double P[4][3]; markerCorners(armDeg, m, P);
   double u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
   for (int k = 0; k < 4; ++k) {
     Pixel q; if (!pointToPixel(c, P[k][0], P[k][1], P[k][2], q)) return false;
     u0 = std::fmin(u0, q.u); u1 = std::fmax(u1, q.u); v0 = std::fmin(v0, q.v); v1 = std::fmax(v1, q.v);
   }
-  out.u = 0.5 * (u0 + u1); out.v = 0.5 * (v0 + v1);
+  u = 0.5 * (u0 + u1); v = 0.5 * (v0 + v1); w = u1 - u0; h = v1 - v0;
   return true;
+}
+inline bool markerPixel(const CameraModel& c, double armDeg, const ArmMarker& m, Pixel& out) {
+  double w, h; return markerBox(c, armDeg, m, out.u, out.v, w, h);
 }
 
 // Mirror a camera to the other front corner (same physical mount): used to catch a wrong CAM_SIDE.
@@ -83,7 +177,7 @@ inline int matchMarkers(const Blob* b, int nb, const ArmMarker* mk, int nm, cons
       if (!have[k]) continue;
       double best = searchPx;
       for (int i = 0; i < nb; ++i) {
-        if (b[i].color != mk[k].color) continue;
+        if (!sameSig(b[i], mk[k])) continue;
         const double d = std::hypot(b[i].u - pu[k] - su, b[i].v - pv[k] - sv);
         if (d < best) best = d;
       }
@@ -94,7 +188,7 @@ inline int matchMarkers(const Blob* b, int nb, const ArmMarker* mk, int nm, cons
   for (int k = 0; k < nm; ++k) {
     if (!have[k]) continue;
     for (int i = 0; i < nb; ++i) {
-      if (b[i].color != mk[k].color) continue;
+      if (!sameSig(b[i], mk[k])) continue;
       const double su = b[i].u - pu[k], sv = b[i].v - pv[k];
       if (std::hypot(su, sv) > alignPx) continue;
       int n; double cost; score(su, sv, n, cost);
@@ -109,7 +203,7 @@ inline int matchMarkers(const Blob* b, int nb, const ArmMarker* mk, int nm, cons
     for (int k = 0; k < nm; ++k) {
       if (!have[k] || idx[k] >= 0) continue;
       for (int i = 0; i < nb && i < 64; ++i) {
-        if (used[i] || b[i].color != mk[k].color) continue;
+        if (used[i] || !sameSig(b[i], mk[k])) continue;
         const double d = std::hypot(b[i].u - pu[k] - bestU, b[i].v - pv[k] - bestV);
         if (d < bd) { bd = d; bk = k; bi = i; }
       }

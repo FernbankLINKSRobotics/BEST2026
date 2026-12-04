@@ -157,17 +157,29 @@ static Switch* whiskerSw = nullptr;
 static Switch* bumperSw = nullptr;
 
 // ------------------------------ camera: tags + colour boxes from ONE read ------------------------------
+// 12 colours (4 per decal) through a sensor that holds 7: one decal's set is loaded into ids 1..4 at a time and the
+// sets are swapped between frames (color_ref.hpp SetCycle).
+static SetCycle colorCycle;
+static void loadSet(int p) {
+  for (int i = 0; i < 4; ++i) {
+    const auto& c = cfg::VISION_SETS[p][i];
+    vision.set_color({(std::uint8_t)(i + 1), c.r, c.g, c.b, c.hue_range, c.sat_range});
+  }
+}
 static bool colorsOn = false;
 static void setColorDetection(bool on) {
   if (on == colorsOn) return;
   if (on) vision.enable_detection_types(pros::AivisionModeType::colors);
   else vision.disable_detection_types(pros::AivisionModeType::colors);
+  loadSet(colorCycle.reset(pros::millis()));   // start every check from a clean cycle
   colorsOn = on;
 }
-// Returns false if the frame is IDENTICAL to the previous one (no new image yet).
-static bool readVision(std::vector<RawTag>& tags, std::vector<Blob>& blobs) {
+// Returns false if the frame is IDENTICAL to the previous one (no new image yet). colorFull = true when a FULL colour
+// frame (the latest boxes of every decal set, merged) is in blobs; otherwise blobs is empty.
+static bool readVision(std::vector<RawTag>& tags, std::vector<Blob>& blobs, bool& colorFull) {
   static long prevHash = 0;
-  tags.clear(); blobs.clear();
+  std::vector<Blob> raw;
+  tags.clear(); blobs.clear(); colorFull = false;
   long h = 17;
   const std::uint32_t now = pros::millis();
   for (const auto& o : vision.get_all_objects()) {
@@ -179,12 +191,21 @@ static bool readVision(std::vector<RawTag>& tags, std::vector<Blob>& blobs) {
       h = h * 131 + o.id * 7 + o.object.tag.x0 * 3 + o.object.tag.y0 * 5 + o.object.tag.x2 + o.object.tag.y2 * 11;
     } else if (pros::AIVision::is_type(o, pros::AivisionDetectType::color) && o.id >= 1 && o.id <= 4) {
       const auto& c = o.object.color;
-      blobs.push_back({o.id, c.xoffset + 0.5 * c.width, c.yoffset + 0.5 * c.height, (double)c.width, (double)c.height});
+      raw.push_back({o.id, c.xoffset + 0.5 * c.width, c.yoffset + 0.5 * c.height, (double)c.width, (double)c.height});
       h = h * 131 + o.id + c.xoffset * 3 + c.yoffset * 5 + c.width * 7;
     }
   }
-  const bool fresh = (h != prevHash) || (tags.empty() && blobs.empty());
+  const bool fresh = (h != prevHash) || (tags.empty() && raw.empty());
   prevHash = h;
+  if (colorsOn) {                                 // every read: SetCycle's settle time picks the usable ones
+    const int swap = colorCycle.onFrame(raw.data(), (int)raw.size(), now);
+    if (swap >= 0) loadSet(swap);
+    if (colorCycle.full()) {
+      blobs.resize(cfg::VIS_N_SETS * SetCycle::MAXB);
+      blobs.resize(colorCycle.take(blobs.data(), (int)blobs.size()));
+      colorFull = true;
+    }
+  }
   return fresh;
 }
 
@@ -464,14 +485,18 @@ void initialize() {
   vision.reset();
   vision.enable_detection_types(pros::AivisionModeType::tags);
   vision.set_tag_family(pros::AivisionTagFamily::tag_21H7);   // Circle21h7 (Rule 3.3.2.2.A.B)
-  // the 4 marker colours (ids 1..4) are always loaded; colour DETECTION is only switched on for the self-check
-  for (int i = 0; i < 4; ++i) {
-    const auto& c = cfg::VISION_COLORS[i];
-    vision.set_color({(std::uint8_t)(i + 1), c.r, c.g, c.b, c.hue_range, c.sat_range});
-    const auto back = vision.get_color(i + 1);   // read back: what the sensor really holds
-    std::printf("VISCOLOR,%d,rgb=%d,%d,%d,hue=%.1f,sat=%.2f\n", i + 1, back.red, back.green, back.blue, back.hue_range,
-                back.saturation_range);
+  // 3 decal colour sets x 4 colours; one set at a time sits in ids 1..4 (swapped per frame during the self-check).
+  // Each set is loaded once here and read back, so the terminal shows what the sensor really accepts.
+  static const char* SETNAME[cfg::VIS_N_SETS] = {"BRACE", "STRIP", "DECAL"};
+  for (int p = 0; p < cfg::VIS_N_SETS; ++p) {
+    loadSet(p);
+    for (int i = 0; i < 4; ++i) {
+      const auto back = vision.get_color(i + 1);
+      std::printf("VISCOLOR,%s,%d,rgb=%d,%d,%d,hue=%.1f,sat=%.2f%s\n", SETNAME[p], i + 1, back.red, back.green, back.blue,
+                  back.hue_range, back.saturation_range, cfg::VIS_SET_ENABLED[p] ? "" : ",disabled");
+    }
   }
+  loadSet(colorCycle.reset(pros::millis()));
   leftDrive.set_brake_mode(pros::E_MOTOR_BRAKE_COAST);         // MC55: coast or brake only
   rightDrive.set_brake_mode(pros::E_MOTOR_BRAKE_COAST);
   armMotor.set_brake_mode(pros::E_MOTOR_BRAKE_BRAKE);
@@ -517,8 +542,8 @@ void opcontrol() {
     readArm();
 
     // ---- camera (every Nth loop) ----
-    bool newFrame = false;
-    if (loop % cfg::VISION_EVERY_N_LOOPS == 0) newFrame = readVision(tags, blobs);
+    bool newFrame = false, colorFull = false;
+    if (loop % cfg::VISION_EVERY_N_LOOPS == 0) newFrame = readVision(tags, blobs, colorFull);
 
     const bool autoBusy = diningAuto.running() || cc != CC::OFF;
     // ---- auto cancel: any NEW press from 1 s after the start ----
@@ -529,7 +554,7 @@ void opcontrol() {
       say("Auto cancelled");
       for (int i = 0; i < NBTN; ++i) pressed[i] = false;   // this press only cancels
     }
-    ccStep(newFrame, blobs);
+    ccStep(colorFull, blobs);   // the self-check uses FULL colour frames (every decal set seen once)
 
     // ---- driver inputs (ignored while the auto / self-check runs) ----
     int armIn = 0, fjIn = 0;

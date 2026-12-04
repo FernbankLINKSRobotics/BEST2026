@@ -40,9 +40,9 @@ static int makeBlobs(const CameraModel& truth, int trueSide, double armDeg, doub
     if (!ok || u0 < 1 || v0 < 1 || u1 > 319 || v1 > 239) continue;
     const double x0 = std::round(u0 + sig * N(rng)), x1 = std::round(u1 + sig * N(rng));
     const double y0 = std::round(v0 + sig * N(rng)), y1 = std::round(v1 + sig * N(rng));
-    out[n++] = {mk[k].color, 0.5 * (x0 + x1), 0.5 * (y0 + y1), x1 - x0, y1 - y0};
+    out[n++] = {mk[k].color, 0.5 * (x0 + x1), 0.5 * (y0 + y1), x1 - x0, y1 - y0, mk[k].panel};   // seen with its decal's set
   }
-  if (stray) out[n++] = {cfg::COL_ORANGE, 150.0 + 60 * N(rng), 120.0 + 40 * N(rng), 8, 6};
+  if (stray) out[n++] = {cfg::COL_ORANGE, 150.0 + 60 * N(rng), 120.0 + 40 * N(rng), 8, 6, cfg::PANEL_BRACE};
   return n;
 }
 static double tableErr(const CameraModel& truth, const CameraModel& model, double x = 24, double y = 0) {

@@ -296,21 +296,45 @@ constexpr ArmMarker MARKERS_LEFT_CAM[MAX_MARKERS] = {
 constexpr int N_MARKERS_LEFT_CAM = 8;
 
 constexpr bool    USE_DECAL_REF  = false;             // true after camera_test A (auto-cal + baseline) is pasted below
-// AI VISION COLOUR SIGNATURES (ids 1..4). The sensor does NOT keep VEXcode's training: every program sends its own
-// colours at start-up (set_color). These start as the PRINT's hex values, which the camera never sees exactly under
-// real light -- that is why the squares VEXcode found are missed until these are copied over. TO COPY FROM VEXCODE:
-// open the old VEXcode project, look at the generated device code (C++ project: robot-config / the "Robot
-// Configuration" block at the top of main.cpp; Blocks: the code viewer) for lines like
-//     aivision::colordesc AIVision1__CYAN(1, 30, 170, 210, 12.00, 0.28);
-// and copy (red, green, blue, hue range, saturation range) into the matching row below, by COLOUR not by number.
-// Or teach new ones in the VEXcode AI Vision Utility (it only needs the sensor plugged in) and copy those numbers.
-// camera_test prints what the sensor holds and lets you widen the ranges live (RIGHT = colour view).
+// AI VISION COLOUR SIGNATURES: ONE SET OF 4 PER DECAL (Dec 2026). The brace, the strip and the old decal are
+// shaded very differently, so the same printed colour looks different at each -- each decal gets its own 4 taught
+// colours (12 in all). The sensor holds only 7 signatures, so the program loads ONE set at a time into ids 1..4 and
+// swaps sets between camera frames (brace -> strip -> old decal -> ...). Every colour box is tagged with the set that
+// was loaded, and a block only ever matches a box from ITS OWN decal's set (color_ref.hpp sameSig).
+// The sensor does NOT keep VEXcode's training: every program sends its colours (set_color). TO TEACH:
+//   1. Arm at CHECK (0 deg), match-like light, VEXcode AI Vision Utility connected to the sensor.
+//   2. Teach each decal's 4 blocks WHERE THEY SIT (brace colours on the brace, strip colours on the strip, ...).
+//      Widen the saturation range first; keep the hue range <= ~20 (magenta and violet are only ~50 deg apart).
+//   3. Nothing else (black panel, grey plates, field) may light up for that set.
+//   4. Copy (red, green, blue, hue range, saturation range) into that decal's row below, by COLOUR.
+//   5. Fine-tune live in camera_test (RIGHT = colour view, L2 = pick + hold a set, UP/DOWN hue, X saturation).
+// A decal that can't be made reliable: set its VIS_SET_ENABLED to false (its blocks stay optional in the tables).
 struct VisColor { uint8_t r, g, b; float hue_range, sat_range; };   // hue_range 1..40, sat_range 0.1..1
-constexpr VisColor VISION_COLORS[4] = {
-  {0,   229, 255, 10.0f, 0.35f},   // 1 CYAN     (print #00E5FF)   TEACH
-  {255, 0,   160, 10.0f, 0.35f},   // 2 MAGENTA  (print #FF00A0)   TEACH
-  {255, 102, 0,   10.0f, 0.35f},   // 3 ORANGE   (print #FF6600)   TEACH
-  {127, 0,   255, 10.0f, 0.35f}};  // 4 VIOLET   (print #7F00FF)   TEACH
+constexpr int VIS_N_SETS = 3;                                       // indexed by PANEL_BRACE / _STRIP / _OLD_DECAL
+constexpr VisColor VISION_SETS[VIS_N_SETS][4] = {
+  { // PANEL_BRACE (top face of the arm brace, flat, well lit)
+    {0,   229, 255, 10.0f, 0.35f},   // CYAN     (print #00E5FF)   TEACH
+    {255, 0,   160, 10.0f, 0.35f},   // MAGENTA  (print #FF00A0)   TEACH
+    {255, 102, 0,   10.0f, 0.35f},   // ORANGE   (print #FF6600)   TEACH
+    {127, 0,   255, 10.0f, 0.35f}},  // VIOLET   (print #7F00FF)   TEACH
+  { // PANEL_STRIP (inner face of the far arm plate, ~50 deg off-axis, in the arm's shadow)
+    {0,   229, 255, 10.0f, 0.35f},   // CYAN     TEACH
+    {255, 0,   160, 10.0f, 0.35f},   // MAGENTA  TEACH
+    {255, 102, 0,   10.0f, 0.35f},   // ORANGE   TEACH
+    {127, 0,   255, 10.0f, 0.35f}},  // VIOLET   TEACH
+  { // PANEL_OLD_DECAL (outer face of the near arm plate, ~75 deg edge-on)
+    {0,   229, 255, 10.0f, 0.35f},   // CYAN     TEACH
+    {255, 0,   160, 10.0f, 0.35f},   // MAGENTA  TEACH
+    {255, 102, 0,   10.0f, 0.35f},   // ORANGE   TEACH
+    {127, 0,   255, 10.0f, 0.35f}}}; // VIOLET   TEACH
+constexpr bool VIS_SET_ENABLED[VIS_N_SETS] = {true, true, true};
+// After a set swap, frames are ignored for this long so no picture taken with the OLD colours gets the new set's tag
+// (the sensor runs at ~30 fps: 70 ms = 2 frames).
+constexpr int    VIS_SWAP_SETTLE_MS = 70;
+// Box clean-up before matching (color_ref.hpp mergeBlobs): same-colour, same-set boxes that overlap or are this close
+// are ONE block split into fragments -> joined into their union box. Same-colour blocks are >= 32 px apart.
+constexpr double BLOB_MERGE_GAP_PX = 3.0;
+constexpr double BLOB_MIN_AREA_PX  = 10.0;  // smaller boxes (after joining) are speckle -> dropped
 // Self-check at the match start: arm to ARM_CAMCHECK_DEG (arriving from ABOVE so gear backlash takes up the same
 // way), average a few frames, solve the pitch / yaw / roll change vs the baseline recorded right after
 // auto-calibration. LIMIT: an arm-angle (pot LEVEL) error still looks like a camera pitch error -- every marker is on
@@ -319,9 +343,9 @@ constexpr double  ARM_CAMCHECK_DEG = 0.0; // = B+Dup PLATE CARRY and the auto st
 constexpr double  ARM_CAMCHECK_FROM_ABOVE_DEG = 6.0;  // go this far above CAMCHECK first, then come down onto it
 constexpr double  CAMCHECK_SETTLE_DEG = 1.0;           // arm within this of CHECK ...
 constexpr int     CAMCHECK_SETTLE_MS  = 250;           // ... for this long before frames are used
-constexpr int     CAMCHECK_FRAMES     = 20;            // good frames to average (~0.7 s at 30 fps)
+constexpr int     CAMCHECK_FRAMES     = 10;            // good FULL frames (3 sets, ~0.25 s each) to average (~2.5 s)
 constexpr bool    DECAL_SOLVE_ROLL = true;             // solve pitch + yaw + roll (the strip makes roll well-defined)
-constexpr int     CAMCHECK_TIMEOUT_MS = 2500;          // give up (keep the last correction) after this
+constexpr int     CAMCHECK_TIMEOUT_MS = 5000;          // give up (keep the last correction) after this
 constexpr bool    SELFCHECK_ON_START = true;           // Y+Dleft / Y+Dright: self-check first, then the Dining Room auto
 constexpr int     MARK_MIN_SOLVE = 4;                  // markers needed for a solution
 // Baselines, one per corner (camera_test A, arm at CAMCHECK, right after auto-calibration): marker centres in that
@@ -344,7 +368,7 @@ constexpr bool    COLORS_OFF_IN_APPROACH = true;   // colour detection only duri
 // sightings even for a LEFT-corner camera that sees only the brace panel.
 constexpr int     AUTOCAL_N_POSES = 4;
 constexpr double  AUTOCAL_POSES_DEG[AUTOCAL_N_POSES] = {-10.0, 0.0, 10.0, 20.0};
-constexpr int     AUTOCAL_FRAMES     = 30;
+constexpr int     AUTOCAL_FRAMES     = 15;     // FULL frames (all colour sets) per pose
 constexpr double  AUTOCAL_SIG_PX     = 1.0;    // block-centre noise after averaging (1-sigma)
 constexpr double  AUTOCAL_PRIOR_POS_IN  = 1.0; // how much we trust the tape measure (1-sigma)
 constexpr double  AUTOCAL_PRIOR_ANG_DEG = 15.0;// ... and the angle measurements (weak)

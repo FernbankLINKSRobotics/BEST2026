@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
         const double armTrue = cfg::ARM_CAMCHECK_DEG + 0.3 * N(rng);   // pot reads the arm to ~0.3 deg
         for (int k = 0; k < nMk; ++k) {
           Pixel q; if (!markerPixel(camMount, armTrue, mk[k], q) || !inImage(q, 320, 240, 8)) continue;
-          b[nb++] = {mk[k].color, std::round(q.u + N(rng)), std::round(q.v + N(rng)), 18, 18};
+          b[nb++] = {mk[k].color, std::round(q.u + N(rng)), std::round(q.v + N(rng)), 18, 18, mk[k].panel};
         }
         MarkerResult R = markerCheck(camModel, side, b, nb, cfg::ARM_CAMCHECK_DEG, true, refDU, refDV, cfg::ARM_CAMCHECK_DEG);
         if (R.ok) { for (int j = 0; j < 3; ++j) acc[j] += R.d[j]; ++good; }

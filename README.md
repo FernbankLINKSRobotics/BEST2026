@@ -44,6 +44,17 @@ program always loads them and prints VISCOLOR lines (read back from the sensor);
 BEFORE it started (run the old VEXcode program first, no power cycle -> may show VEXcode's trained values) and what it
 loaded, and in colour view (RIGHT) UP/DOWN change the hue range and X the saturation range live, printing rows to paste.
 
+AI VISION COLOUR SETS (Dec 2026): the brace, strip and old decal are shaded so differently that one signature per
+colour could not cover all three, and narrow matches split blocks into fragments (off-centre boxes). Now:
+  * config.hpp VISION_SETS = 3 decal sets x 4 colours = 12 signatures, each TAUGHT WHERE ITS DECAL SITS (see the
+    comment above VISION_SETS). VIS_SET_ENABLED switches a decal off.
+  * The sensor holds 7 signatures, so one set at a time is loaded into ids 1..4 and the sets are swapped between
+    frames (color_ref.hpp SetCycle, VIS_SWAP_SETTLE_MS). Every box is tagged with its set; a block only matches a box
+    from ITS OWN decal's set (sameSig). The self-check and auto-cal use FULL frames (every set seen once, ~0.25 s).
+  * mergeBlobs joins fragments of one block (same colour + set, within BLOB_MERGE_GAP_PX) and drops speckle.
+  * camera_test colour view: B = which set (ALL / one held), UP/DOWN/X tune it, LEFT = MK/XBOX log of predicted vs
+    seen boxes. Laptop: test/blob_cycle_test.cpp.
+
 POTENTIOMETERS (pot_test after tightening, Nov 28 2026, set 2) -- raw -> degrees through measured tables (config.hpp):
   ARM: up 1170 = +90, level 2713.5 = 0, full bottom 4078 = -75.5. Back limit raw 15 = +157.3 (stow 25 = +156.8),
   bottom limit 4076, start 493 = +129.5. GEAR PLAY 2660..2727 at level = ~3.9 deg: preload the pot gear (rubber band).
