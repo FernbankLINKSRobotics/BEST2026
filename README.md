@@ -60,13 +60,17 @@ colour could not cover all three, and narrow matches split blocks into fragments
   * camera_test colour view: B = which set (ALL / one held), UP/DOWN/X tune it, LEFT = MK/XBOX log of predicted vs
     seen boxes. Laptop: test/blob_cycle_test.cpp.
 
-POTENTIOMETERS (pot_test after tightening, Nov 28 2026, set 2) -- raw -> degrees through measured tables (config.hpp):
-  ARM: up 1170 = +90, level 2713.5 = 0, full bottom 4078 = -75.5. Back limit raw 15 = +157.3 (stow 25 = +156.8),
-  bottom limit 4076, start 493 = +129.5. GEAR PLAY 2660..2727 at level = ~3.9 deg: preload the pot gear (rubber band).
-  FLAPJACK (reads the ground angle): with the arm level down 338 = -90, level 1770 = 0, up 3269.5 = +90. The same fork
-  angle reads higher as the arm rises (level: 1724 bottom / 1770 level / 1904 up; plumb: 3269.5 / 3421.5 up / 3476.5
-  back) -> an arm-dependent shift (FJ_SHIFT_*) is removed first; all 7 known points come out within 0.6 deg.
-  FlapJack stops at four arm positions (back / up / level / bottom, FJ_LIM_*), 4 deg margin, pot kept inside 13..4080.
+POTENTIOMETERS (pot_test, Dec 2026, set 3; arm pot now rubber-banded) -- raw -> degrees through measured tables:
+  ARM: up 1126.5 = +90, level 2580.5 = 0, full bottom 4014 = -75.5 (CAD). Full back 20 = +158.5 (limit 22, stow 30),
+  bottom limit 4010, start 494 = +129.2. The rubber band takes up the gear play but goes slack and REVERSES at raw 2326
+  (~15.7 deg): the reading floats near there, so don't park the arm on it (TOP 3 BREAD at 15 deg is next to it).
+  FLAPJACK (reads the ground angle): with the arm level down 40 = -90, level 1339.5 = 0, up 2794.5 = +90. The same fork
+  angle reads higher as the arm rises (level: 1257.5 bottom / 1339.5 level / 1470.5 up / 1760 back; plumb: 2794.5 /
+  2933.5 up) -> an arm-dependent shift (FJ_SHIFT_*) is removed first; all 7 known points come out within 0.3 deg.
+  FlapJack stops at five arm positions (back / start / up / level / bottom, FJ_LIM_*), 4 deg margin, pot kept inside
+  13..4080 (arm up, fork folded back pins the pot = soft stop at the guard). Measured: start brace, bottom floor;
+  converted from Nov 28 (re-measure): up LO, level HI, bottom HI; full-back LO set just below the measured fork level.
+  L1+L2+R1+R2 together switch both pots OFF (plain voltage, "POTS OFF" on the controller) and back ON.
   *_RAW_SHIFT re-zeroes a slipped pot from one new LEVEL reading. Check: test/pot_check.cpp.
   PROGRAM START: GO_TO_START_ON_RUN = false (default) -> nothing powered until L1/L2/R1/R2, a macro or the auto.
 

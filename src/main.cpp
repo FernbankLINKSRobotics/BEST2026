@@ -266,6 +266,7 @@ static arm::Joint armJ{cfg::ARM_KP, cfg::ARM_KD, cfg::ARM_KG, cfg::ARM_MAX_MV, c
 static arm::Joint fjJ{cfg::FJ_KP, cfg::FJ_KD, cfg::FJ_KG, cfg::FJ_MAX_MV, cfg::FJ_MIN_DEG - 360, cfg::FJ_MAX_DEG + 360, cfg::FJ_TOL_DEG};
 static double armDeg = 0, fjGroundDeg = 0, fjPotDeg = 0, fjGroundTarget = 0, fjLo = -90, fjHi = 90;
 static bool armPotOk = false, fjPotOk = false, armInit = false;
+static bool potsDisabled = false;   // L1+L2+R1+R2: driver switched both pots off (plain voltage control)
 static int armRaw = 2048, fjRaw = 2048;
 // GO_TO_START_ON_RUN = false: both joints stay unpowered (brake mode) until the driver / a macro / the auto wakes
 // them; while idle their targets follow the current position, so waking = "hold where it is".
@@ -276,8 +277,8 @@ static void readArm() {
   // only ever use the absolute pot readings, so a negative raw value can never reach the math below
   const int ra = std::abs(armPot.get_value()), rf = std::abs(fjPot.get_value());
   armRaw = ra; fjRaw = rf;
-  armPotOk = cfg::USE_ARM_POT && arm::potOk(ra);
-  fjPotOk = cfg::USE_FJ_POT && arm::potOk(rf);
+  armPotOk = cfg::USE_ARM_POT && !potsDisabled && arm::potOk(ra);
+  fjPotOk = cfg::USE_FJ_POT && !potsDisabled && arm::potOk(rf);
   armDeg = arm::armDegFromRaw(ra);
   fjPotDeg = arm::fjPotDegFromRaw(rf);
   fjGroundDeg = arm::fjGroundFromRaw(rf, armDeg);
@@ -535,11 +536,23 @@ void opcontrol() {
   while (true) {
     const double dt = cfg::LOOP_MS / 1000.0;
     readButtons();
+    // ---- L1 + L2 + R1 + R2 together: pots OFF / ON (works any time; the press also cancels a running auto) ----
+    const bool allShoulders = held[BL1] && held[BL2] && held[BR1] && held[BR2];
+    bool potsJustOn = false;
+    if (allShoulders && (pressed[BL1] || pressed[BL2] || pressed[BR1] || pressed[BR2])) {
+      potsDisabled = !potsDisabled;
+      potsJustOn = !potsDisabled;
+      armJ.reset(); fjJ.reset();
+      macroActive = stowing = false;
+      say(potsDisabled ? "POTS OFF" : "Pots on");
+      std::printf("POTS,%lu,%s\n", (unsigned long)pros::millis(), potsDisabled ? "off" : "on");
+    }
     if (plateSw) plateSw->update();
     const bool whisk = whiskerSw ? whiskerSw->update() : false;
     const bool bump = bumperSw ? bumperSw->update() : false;
     const bool plateOk = !plateSw || plateSw->pressed();   // no switch fitted = assume OK
     readArm();
+    if (potsJustOn) { armJ.setTarget(armDeg); setFj(fjGroundDeg); }   // pots back on: hold where the joints are now
 
     // ---- camera (every Nth loop) ----
     bool newFrame = false, colorFull = false;
@@ -591,7 +604,9 @@ void opcontrol() {
           if (dIdx == BDN) runMacro(M_LEVEL1);
         }
       }
-      if (held[BB] && !held[BA] && !held[BX]) {                           // B + L/R: setpoint stepping
+      if (allShoulders) {
+        // L1+L2+R1+R2 = the pots OFF/ON switch (handled above): no arm / FlapJack input while all four are held
+      } else if (held[BB] && !held[BA] && !held[BX]) {                    // B + L/R: setpoint stepping
         if (pressed[BL1]) stepArmSetpoint(+1);
         if (pressed[BL2]) stepArmSetpoint(-1);
         if (pressed[BR1]) stepFjSetpoint(+1);
@@ -644,8 +659,9 @@ void opcontrol() {
       const auto& t = diningAuto.telemetry();
       pros::screen::print(pros::E_TEXT_MEDIUM, 2, "state %-9s sig %5.2f  ex %6.1f ey %6.1f tags %d   ", stateName(t.state), t.sigma, t.ex, t.ey, (int)tags.size());
       pros::screen::print(pros::E_TEXT_MEDIUM, 3, "arm %6.1f->%6.1f %s  fj %6.1f->%6.1f %s   ", armDeg, armJ.target,
-                          armPotOk ? (armJ.faulted ? "RUN!" : (arm::potAtEnd(armRaw) ? "END" : "")) : "POT!", fjGroundDeg, fjGroundTarget,
-                          fjPotOk ? (fjJ.faulted ? "RUN!" : (arm::potAtEnd(fjRaw) ? "END" : "")) : "POT!");
+                          armPotOk ? (armJ.faulted ? "RUN!" : (arm::potAtEnd(armRaw) ? "END" : "")) : potsDisabled ? "OFF" : "POT!",
+                          fjGroundDeg, fjGroundTarget,
+                          fjPotOk ? (fjJ.faulted ? "RUN!" : (arm::potAtEnd(fjRaw) ? "END" : "")) : potsDisabled ? "OFF" : "POT!");
       pros::screen::print(pros::E_TEXT_MEDIUM, 4, "cam check: %-40s", cc != CC::OFF ? "running" : ccMsg);
       pros::screen::print(pros::E_TEXT_MEDIUM, 5, "markers %d/%d blocks  baseline %s  colours %s   ", ccSquares, cfg::CAM_SIDE > 0 ? cfg::N_MARKERS_LEFT_CAM : cfg::N_MARKERS_RIGHT_CAM,
                           haveDecalBaseline() ? "set" : "NOT SET", colorsOn ? "ON" : "off");
@@ -665,6 +681,7 @@ void opcontrol() {
         break;
       case 10: {                                            // timed warning first, else a standing joint fault
         const char* w = line3[0] ? line3 : armJ.faulted ? "RUN! arm" : fjJ.faulted ? "RUN! FJ"
+                      : potsDisabled ? "POTS OFF (L+R x4)"
                       : (cfg::USE_ARM_POT && !armPotOk) ? "POT! arm" : (cfg::USE_FJ_POT && !fjPotOk) ? "POT! FJ" : "";
         master.print(2, 0, "%-19s", w);
         break;
