@@ -15,8 +15,8 @@ namespace cfg {
 // Turning came out backwards with left = 1 / right = -2, which means the motor on port 1 is on the
 // robot's RIGHT side. Swapping here (keeping each port's direction) fixes driver turning AND the
 // autonomous steering. (Negating the turn stick would only hide it in driver control.)
-constexpr int PORT_LEFT_DRIVE  = -2;   // MC55 on port 2 -> the robot's LEFT wheel (reversed)
-constexpr int PORT_RIGHT_DRIVE = 1;    // MC55 on port 1 -> the robot's RIGHT wheel
+constexpr int PORT_LEFT_DRIVE  = 2;    // port 2 -> LEFT wheel
+constexpr int PORT_RIGHT_DRIVE = -1;   // port 1 -> RIGHT wheel (reversed)
 constexpr int PORT_ARM         = 4;    // MC55 -> main 4-bar arm motor
 constexpr int PORT_FLAPJACK    = 5;    // MC55 -> FlapJack end (wrist) motor
 constexpr int PORT_AIVISION    = 10;   // AI Vision Sensor
