@@ -252,7 +252,8 @@ static bool jointsIdle = !cfg::GO_TO_START_ON_RUN;
 static void wakeJoints() { jointsIdle = false; }
 
 static void readArm() {
-  const int ra = armPot.get_value(), rf = fjPot.get_value();
+  // only ever use the absolute pot readings, so a negative raw value can never reach the math below
+  const int ra = std::abs(armPot.get_value()), rf = std::abs(fjPot.get_value());
   armRaw = ra; fjRaw = rf;
   armPotOk = cfg::USE_ARM_POT && arm::potOk(ra);
   fjPotOk = cfg::USE_FJ_POT && arm::potOk(rf);
