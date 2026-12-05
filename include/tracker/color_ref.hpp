@@ -80,7 +80,12 @@ struct SetCycle {
   // current colours. Returns the set to load now, or -1 = keep the current one.
   int onFrame(Blob* b, int n, std::uint32_t now) {
     if (now - swapMs < (std::uint32_t)cfg::VIS_SWAP_SETTLE_MS) return -1;   // may still be the old colours / picture
-    for (int i = 0; i < n; ++i) b[i].set = loaded;
+    {                                             // drop colours switched off for this set (VIS_COLOR_ENABLED)
+      int k = 0;
+      for (int i = 0; i < n; ++i)
+        if (b[i].color >= 1 && b[i].color <= 4 && cfg::VIS_COLOR_ENABLED[loaded][b[i].color - 1]) { b[k] = b[i]; b[k].set = loaded; ++k; }
+      n = k;
+    }
     n = mergeBlobs(b, n);
     nLast[loaded] = n < MAXB ? n : MAXB;
     for (int i = 0; i < nLast[loaded]; ++i) last[loaded][i] = b[i];

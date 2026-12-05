@@ -35,7 +35,9 @@ constexpr char ADI_IR_EMITTER  = 'H';  // LEFT wheel IR emitter, driven HIGH = o
 // C is the only free port (plate switch). The whisker / bumper switches would need the
 // kit's 3-wire expander on a Smart Port if you ever enable them.
 
-// ---------------- DRIVER CONTROLS: Best_2026_Controller_Controls_v2.xlsx (controls group) ----------------
+// ---------------- DRIVER CONTROLS: layout v3 (Best_2026_Controller_Controls_v3.xlsx = LINKS_701_Driver_Cheat_Sheet_v3) ----------------
+// PLUS (Dec 4 2026, not on the v3 sheet): L1 + L2 + R1 + R2 pressed together = ALL pot data bypassed (arm + FlapJack on
+//      plain voltage, no presets, auto place timed) / pressed again = pots back on, joints hold where they are.
 // Left stick  = full-speed one-stick arcade (axis 3 fwd/back, axis 4 turn). Has priority.
 // Right stick = ~1/2-speed arcade (axis 2 / axis 1); ignored while the left stick is outside LEFT_PRIORITY_DB.
 // L1/L2 arm up/down, R1/R2 FlapJack tip up/down (hold when released; any L/R press cancels a running preset).
@@ -323,22 +325,43 @@ constexpr bool    USE_DECAL_REF  = false;             // true after camera_test 
 struct VisColor { uint8_t r, g, b; float hue_range, sat_range; };   // hue_range 1..40, sat_range 0.1..1
 constexpr int VIS_N_SETS = 3;                                       // indexed by PANEL_BRACE / _STRIP / _OLD_DECAL
 constexpr VisColor VISION_SETS[VIS_N_SETS][4] = {
-  { // PANEL_BRACE (top face of the arm brace, flat, well lit) -- taught from a sensor capture, Dec 2026
-    {86,  213, 246, 12.0f, 0.30f},   // CYAN     hue 192 sat .65 (narrow sat: black panel is hue ~204 sat .30)
-    {243, 83,  198,  9.0f, 0.40f},   // MAGENTA  hue 317 sat .66 (hue 9: orange is only 24 deg away)
-    {247, 157, 186,  9.0f, 0.30f},   // ORANGE   hue 341 sat .36 (washed out -> reads salmon pink; check live)
-    {57,  25,  114, 12.0f, 0.45f}},  // VIOLET   hue 262 sat .78 (dark, value .45)
+  // Dec 5 2026 BEST GUESS from the 9 shop frames (IMG_4007-4015): image-agent fits in the sensor's own (uncorrected)
+  // RGB space, except BRACE orange + magenta (hand-fit: the agent dropped near-white pixels, which the sensor does not).
+  // The printed orange reads as PALE PINK (hue ~350, sat .14-.55, brightness ~.97): it is split from magenta by
+  // SATURATION, not hue. Confirm/fine-tune in the AI Vision Utility under the event lights.
+  { // PANEL_BRACE (top face of the arm brace, flat, well lit)
+    {51,  228, 255, 13.0f, 0.200f},  // CYAN     agent fit: 99% centre coverage, 5% worst background
+    {255, 77,  219, 18.0f, 0.150f},  // MAGENTA  hue 312 sat .70 +-.15 -> .55-.85 (keeps the pale orange out)
+    {255, 171, 182, 22.0f, 0.200f},  // ORANGE   hue 352 sat .33 +-.20 -> .13-.53 (keeps white/grey surfaces out)
+    {133, 57,  255, 8.0f,  0.125f}}, // VIOLET   agent fit: 80% centre coverage, 0.7% background
   { // PANEL_STRIP (inner face of the far arm plate, ~50 deg off-axis, in the arm's shadow)
-    {0,   229, 255, 10.0f, 0.35f},   // CYAN     TEACH
-    {255, 0,   160, 10.0f, 0.35f},   // MAGENTA  TEACH
-    {255, 102, 0,   10.0f, 0.35f},   // ORANGE   TEACH
-    {127, 0,   255, 10.0f, 0.35f}},  // VIOLET   TEACH
-  { // PANEL_OLD_DECAL (outer face of the near arm plate, ~75 deg edge-on)
-    {0,   229, 255, 10.0f, 0.35f},   // CYAN     TEACH
-    {255, 0,   160, 10.0f, 0.35f},   // MAGENTA  TEACH
-    {255, 102, 0,   10.0f, 0.35f},   // ORANGE   TEACH
-    {127, 0,   255, 10.0f, 0.35f}}}; // VIOLET   TEACH
-constexpr bool VIS_SET_ENABLED[VIS_N_SETS] = {true, true, true};
+    {51,  187, 255, 14.0f, 0.150f},  // CYAN     agent fit: 70% coverage (marginal), 8.7% background
+    {255, 51,  201, 17.0f, 0.200f},  // MAGENTA  agent fit: 70% coverage, 0.6% background
+    {255, 121, 166, 6.0f,  0.425f},  // ORANGE   agent fit, 35% background -> DISABLED in VIS_COLOR_ENABLED
+    {125, 89,  255, 12.0f, 0.300f}}, // VIOLET   agent fit: 87% coverage, 8.7% background
+  { // PANEL_OLD_DECAL (outer face of the near arm plate, ~75 deg edge-on) -- whole set DISABLED below
+    {77,  195, 255, 14.0f, 0.300f},  // CYAN     agent fit, 47% background
+    {255, 38,  201, 18.0f, 0.150f},  // MAGENTA  agent fit (the only good one on this panel)
+    {255, 147, 188, 19.0f, 0.425f},  // ORANGE   agent fit, 86% background
+    {191, 166, 255, 20.0f, 0.350f}}};// VIOLET   agent fit, 46% background, 45% coverage
+// Dec 5 2026: brace + strip on, old decal off (3 of 4 colours unusable). 7 markers remain (MARK_MIN_SOLVE = 4).
+constexpr bool VIS_SET_ENABLED[VIS_N_SETS] = {true, true, false};
+// Per-colour switch inside an enabled set (CYAN, MAGENTA, ORANGE, VIOLET). Boxes of a disabled colour are thrown away
+// before matching (color_ref.hpp SetCycle), so a bad colour cannot create wrong markers.
+constexpr bool VIS_COLOR_ENABLED[VIS_N_SETS][4] = {
+  {true, true, true,  true},     // BRACE: orange kept -- it is the washout warning for CAM TUNE
+  {true, true, false, true},     // STRIP: orange off (35% background)
+  {true, true, true,  true}};    // OLD_DECAL: set is off anyway
+// CAM TUNE (hot_fix_v2: X + Y held 0.5 s, pre-match, arm goes level): counts which BRACE colours the camera sees.
+// Orange washes out first, and when it did the field tags were washed out too -> it is the warning light.
+// Not 4/4: run the sensor's auto white balance (start_awb) and look again, up to CAM_TUNE_AWB_TRIES times.
+// There is NO way to read or set the sensor's exposure / brightness from PROS, and an AWB cannot be undone:
+// each try just runs it again from wherever the sensor is.
+constexpr int    CAM_TUNE_AWB_TRIES  = 3;
+constexpr int    CAM_TUNE_SETTLE_MS  = 1500;  // after start_awb, before looking again (GUESS: not documented)
+constexpr int    CAM_TUNE_MEASURE_MS = 1200;  // look this long per try
+constexpr int    CAM_TUNE_ARM_MS     = 3000;  // max wait for the arm to reach level first
+constexpr int    CAM_TUNE_HOLD_MS    = 500;   // X + Y held this long to start
 // After a set swap, frames are ignored for this long so no picture taken with the OLD colours gets the new set's tag
 // (the sensor runs at ~30 fps: 70 ms = 2 frames).
 constexpr int    VIS_SWAP_SETTLE_MS = 70;

@@ -1,5 +1,5 @@
 // main.cpp -- LINKS 701 FULL robot program (PROS 4, v5l Dec 3 2026; v5e: pots + IR encoders + camera): driver controls v2 + Dining Room auto + camera self-check.
-// Controls follow Best_2026_Controller_Controls_v2.xlsx (the controls group's sheet). Summary:
+// Controls = layout v3 (LINKS_701_Driver_Cheat_Sheet_v3 / Best_2026_Controller_Controls_v3.xlsx). Summary:
 //   Left stick   : full-speed one-stick arcade (has priority)   Right stick : ~1/2-speed arcade
 //   L1 / L2      : arm up / down (holds)                         R1 / R2     : FlapJack tip up / down (holds)
 //   D-pad alone  : claw  LEFT open | RIGHT closed | UP finger up | DOWN finger down
@@ -10,6 +10,11 @@
 //   Y + Dleft / Y + Dright : start the Dining Room auto (left / right search). Camera self-check runs first.
 //   A + X + B + Dup + Ddown held 0.5 s : STOW (pre-match). While X is held, A/B + D-pad macros are blocked.
 //   During auto: any NEW press from 1 s after the start cancels it. Hands free (Rule 3.3.2.2.A).
+//   X + Y held 0.5 s : CAM TUNE (pre-match): arm level, counts brace colours, runs auto white balance up to 3x if one
+//                  is missing (orange first = washed out). Controller: CAM OK / CAM n/4. Any new press cancels.
+//   L1 + L2 + R1 + R2 together : POTS OFF -- all pot data bypassed: arm / FlapJack on plain voltage while held, no
+//                  arm/FJ presets (macros do only their claw part), camera self-check skipped, auto place = timed pulses.
+//                  Press all four again: pots ON, joints hold where they are. Controller line 3: POTS OFF (L+R x4).
 // Controller screen: line 1 = mode / macro, line 2 = FlapJack angle, line 3 = warnings (timed warnings, else
 // POT! / RUN! for a joint). Driver cheat sheet + controls sheet v3 match this file.
 #include "main.h"
@@ -62,7 +67,7 @@ static bool anyPressed() { for (int i = 0; i < NBTN; ++i) if (pressed[i]) return
 static char line1[20] = "Ready", line3[20] = "";
 static std::uint32_t line3Until = 0;
 // Shown on the Brain (top line) and the controller at start-up: proves which program is really running.
-static const char* BUILD_TAG = "v5l 12/03";
+static const char* BUILD_TAG = "hot_fix_v2";   // Brain line 0 + controller line 3 at start-up (slot 8)
 static void say(const char* s) { std::snprintf(line1, sizeof line1, "%s", s); }
 static void warn(const char* s, int ms = 3000) { std::snprintf(line3, sizeof line3, "%s", s); line3Until = pros::millis() + ms; }
 
@@ -271,7 +276,10 @@ static int armRaw = 2048, fjRaw = 2048;
 // GO_TO_START_ON_RUN = false: both joints stay unpowered (brake mode) until the driver / a macro / the auto wakes
 // them; while idle their targets follow the current position, so waking = "hold where it is".
 static bool jointsIdle = !cfg::GO_TO_START_ON_RUN;
-static void wakeJoints() { jointsIdle = false; }
+// Waking also clears a latched RUN! fault: every new driver press, macro, setpoint step or auto start gets a fresh
+// try. (Dec 4 2026: before this a single RUN! trip left that joint dead until the program was restarted.)
+// A real direction problem trips again within 0.4 s and shows RUN! again.
+static void wakeJoints();
 
 static void readArm() {
   // only ever use the absolute pot readings, so a negative raw value can never reach the math below
@@ -293,9 +301,25 @@ static void readArm() {
   if (jointsIdle) { armJ.setTarget(armDeg); fjGroundTarget = fjGroundDeg; }   // idle: targets follow the joints
 }
 static void setFj(double g) { fjGroundTarget = std::fmin(cfg::FJ_MAX_DEG, std::fmax(cfg::FJ_MIN_DEG, g)); }
-// armIn / fjIn: -1, 0, +1 = manual rate input (driver), 0 in auto.
+static void wakeJoints() { jointsIdle = false; armJ.reset(); fjJ.reset(); }
+// No arm pot (POTS OFF via L1+L2+R1+R2, or a pot fault): the auto's place step drives the arm with TIMED voltage
+// pulses instead (same as the Sensorless program). placeHook() / the auto-end lift set this; runArm() uses it only
+// while the arm pot is not usable and the driver is not holding L1/L2.
+static int autoArmMv = 0;
+constexpr int NOPOT_PLACE_DOWN_MS    = 250;   // lower the plate onto the table   (TUNE on the practice table)
+constexpr int NOPOT_PLACE_DOWN_MV    = 3000;  // gentle: gravity helps
+constexpr int NOPOT_PLACE_RELEASE_MS = 300;   // after the hook opens: fork down off the cap
+constexpr int NOPOT_LIFT_MS          = 250;   // after the back-out: lift clear
+static std::uint32_t noPotLiftUntil = 0;
+static const char* noPotMsg() { return potsDisabled ? "POTS OFF" : "POT! no preset"; }
+// armIn / fjIn: -1, 0, +1 = manual input (driver: L1/L2, R1/R2 held), 0 in auto.
+// Dec 4 2026: while L1/L2 (R1/R2) is HELD the joint runs on plain voltage (ARM_MV / FLAPJACK_MV, the same feel as the
+// Sensorless program) and its target follows it; on release the closed loop HOLDS where it stopped. Before this the
+// held button moved the TARGET at ARM_RATE_DPS (60 deg/s): an arm slower than that fell more than 15 deg behind, the
+// runaway check latched RUN!, and the arm went dead. Soft limits and pinned-pot-end protection still apply: at a
+// limit the held button does nothing more and the closed loop holds the limit.
 static void runArm(int armIn, int fjIn, double dt) {
-  if (armIn || fjIn) wakeJoints();
+  if (armIn || fjIn) jointsIdle = false;
   if (jointsIdle) {                       // nothing moves until something asks
     armJ.reset(); fjJ.reset();
     armMotor.move_voltage(0); flapjackMotor.move_voltage(0);
@@ -303,13 +327,25 @@ static void runArm(int armIn, int fjIn, double dt) {
   }
   int armMv, fjMv;
   if (armPotOk) {
-    if (armIn) armJ.setTarget(armJ.target + armIn * cfg::ARM_RATE_DPS * dt);
-    armMv = armJ.output(armDeg, dt, armDeg);
-  } else {
-    armJ.reset(); armMv = armIn * cfg::ARM_MV;
+    const bool armAtLimit = (armIn > 0 && armDeg >= cfg::ARM_MAX_DEG) || (armIn < 0 && armDeg <= cfg::ARM_MIN_DEG);
+    if (armIn && !armAtLimit) {           // driver holding L1/L2: voltage; target follows -> hold here on release
+      armJ.reset(); armJ.setTarget(armDeg);
+      armMv = armIn * cfg::ARM_MV;
+    } else {
+      if (armIn) armJ.setTarget(armDeg);  // at a soft limit: setTarget clamps it to the limit -> hold there
+      armMv = armJ.output(armDeg, dt, armDeg);
+    }
+  } else {                                // no arm pot: plain voltage (driver), timed pulses (auto place), else off
+    armJ.reset();
+    const int autoMv = pros::millis() < noPotLiftUntil ? cfg::ARM_MV : autoArmMv;   // timed lift after the back-out
+    armMv = armIn ? armIn * cfg::ARM_MV : autoMv;
   }
-  if (fjPotOk) {
-    if (fjIn) setFj(fjGroundTarget + fjIn * cfg::FJ_RATE_DPS * dt);
+  if (fjPotOk && fjIn && !cfg::FJ_POT_RELATIVE_TO_ARM &&
+      !((fjIn > 0 && fjGroundDeg >= std::fmin(fjHi, cfg::FJ_MAX_DEG)) || (fjIn < 0 && fjGroundDeg <= std::fmax(fjLo, cfg::FJ_MIN_DEG)))) {
+    fjJ.reset(); setFj(fjGroundDeg);      // driver holding R1/R2: voltage; target follows -> hold here on release
+    fjMv = fjIn * cfg::FLAPJACK_MV;
+  } else if (fjPotOk) {
+    if (fjIn) setFj(fjGroundDeg);         // at a stop (or the old relative mode): hold, clamped to the stops below
     // the FlapJack target as a GROUND angle, kept inside the stops for where the arm is now
     const double g = std::fmin(fjHi, std::fmax(fjLo, fjGroundTarget));
     if (cfg::FJ_POT_RELATIVE_TO_ARM) {    // old option: control the angle relative to the arm
@@ -343,15 +379,21 @@ static const Macro* const ARM_SETPOINTS[] = {&M_STOW, &M_PLATE_CARRY, &M_PLATE_C
 static bool macroActive = false, stowing = false;
 
 static void runMacro(const Macro& m) {
-  wakeJoints();
-  armJ.setTarget(m.arm);
-  setFj(m.fj);
   if (m.claw != NO_CLAW) claw(m.claw);
+  if (!armPotOk && !fjPotOk) {             // pots bypassed / broken: only the claw part of the macro happens
+    macroActive = stowing = false;
+    say(m.name); warn(potsDisabled ? "POTS OFF: claw only" : "POT!: claw only");
+    return;
+  }
+  wakeJoints();
+  if (armPotOk) armJ.setTarget(m.arm);
+  if (fjPotOk) setFj(m.fj);
   macroActive = true;
-  stowing = (&m == &M_STOW);
+  stowing = (&m == &M_STOW) && armPotOk;
   say(m.name);
 }
 static void stepArmSetpoint(int dir) {          // +1 = next above, -1 = next below (skip within 3 deg)
+  if (!armPotOk) { warn(noPotMsg()); return; }   // needs the arm angle
   const Macro* best = nullptr;
   for (const Macro* m : ARM_SETPOINTS) {
     const double d = (m->arm - armDeg) * dir;
@@ -362,7 +404,7 @@ static void stepArmSetpoint(int dir) {          // +1 = next above, -1 = next be
   armJ.setTarget(best->arm); macroActive = true; stowing = false; say(best->name);
 }
 static void stepFjSetpoint(int dir) {
-  if (!fjPotOk) { warn("FJ N/A"); return; }
+  if (!fjPotOk) { warn(potsDisabled ? "POTS OFF" : "FJ N/A"); return; }
   double best = NAN;
   for (double s : cfg::FJ_SETPOINTS_DEG) {
     const double d = (s - fjGroundDeg) * dir;
@@ -456,6 +498,86 @@ static void ccStep(bool newFrame, const std::vector<Blob>& blobs) {
   }
 }
 
+// ------------------------------ CAM TUNE: X + Y held 0.5 s (pre-match) ------------------------------
+// Dec 5 2026. Arm goes level (CAMCHECK pose, brace markers in view), BRACE colours only, robot still. Counts which
+// brace colours are seen in at least half the frames. Orange washes out first, and when it did the field tags were
+// washed out too, so all 4 brace colours seen = the camera is not washed out. Not 4/4 -> the sensor's auto white
+// balance (start_awb) runs and the camera looks again, up to CAM_TUNE_AWB_TRIES times. PROS cannot read or set the
+// sensor's exposure, and an AWB cannot be undone: the result after the last try is what the match gets.
+// Any NEW press from 1 s after the start cancels it. Terminal: CAMTUNE lines (one per look).
+enum class CT { OFF, ARM, MEASURE, AWB_WAIT };
+static CT ct = CT::OFF;
+static int ctTry = 0, ctFrames = 0, ctTagFrames = 0, ctSeen[4] = {0, 0, 0, 0};
+static std::uint32_t ctT0 = 0, ctHoldT0 = 0;
+static char ctMsg[48] = "not run";
+static int ctColorsWanted() { int n = 0; for (int c = 0; c < 4; ++c) if (cfg::VIS_COLOR_ENABLED[0][c]) ++n; return n; }
+static int ctColorsSeen() {
+  int n = 0;
+  for (int c = 0; c < 4; ++c) if (cfg::VIS_COLOR_ENABLED[0][c] && ctFrames > 0 && 2 * ctSeen[c] >= ctFrames) ++n;
+  return n;
+}
+static void ctBeginMeasure(std::uint32_t now) {
+  ct = CT::MEASURE; ctT0 = now; ctFrames = ctTagFrames = 0;
+  for (int c = 0; c < 4; ++c) ctSeen[c] = 0;
+}
+static void ctStop() { ct = CT::OFF; colorCycle.hold = -1; setColorDetection(false); }
+static void ctStart() {
+  wakeJoints();
+  autoStartMs = pros::millis();               // same 1 s cancel grace as the auto
+  macroActive = stowing = false;
+  ctTry = 0;
+  colorCycle.hold = 0;                        // BRACE set only (SetCycle loads + keeps set 0)
+  setColorDetection(false); setColorDetection(true);
+  if (armPotOk) { armJ.setTarget(cfg::ARM_CAMCHECK_DEG); setFj(cfg::FJ_LEVEL_DEG); ct = CT::ARM; ctT0 = pros::millis(); }
+  else ctBeginMeasure(pros::millis());        // no pot: the driver puts the arm level (brace in view) first
+  say("Cam tune");
+  std::printf("CAMTUNE,%lu,start,armPot,%d,armDeg,%.1f\n", (unsigned long)pros::millis(), (int)armPotOk, armDeg);
+}
+static void ctStep(bool colorFull, const std::vector<Blob>& blobs, bool newFrame, const std::vector<RawTag>& tags) {
+  if (ct == CT::OFF) return;
+  const std::uint32_t now = pros::millis();
+  switch (ct) {
+    case CT::ARM:
+      if (std::fabs(armDeg - cfg::ARM_CAMCHECK_DEG) <= 2.0 || now - ctT0 > (std::uint32_t)cfg::CAM_TUNE_ARM_MS) ctBeginMeasure(now);
+      break;
+    case CT::AWB_WAIT:
+      if (now - ctT0 >= (std::uint32_t)cfg::CAM_TUNE_SETTLE_MS) ctBeginMeasure(now);
+      break;
+    case CT::MEASURE: {
+      if (colorFull) {
+        bool s[4] = {false, false, false, false};
+        for (const auto& b : blobs) if (b.set == 0 && b.color >= 1 && b.color <= 4) s[b.color - 1] = true;
+        for (int c = 0; c < 4; ++c) ctSeen[c] += s[c] ? 1 : 0;
+        ++ctFrames;
+      }
+      if (newFrame && !tags.empty()) ++ctTagFrames;
+      if (now - ctT0 < (std::uint32_t)cfg::CAM_TUNE_MEASURE_MS) break;
+      const int got = ctColorsSeen(), want = ctColorsWanted();
+      const bool orangeOk = ctFrames > 0 && 2 * ctSeen[2] >= ctFrames;
+      std::printf("CAMTUNE,%lu,try,%d,frames,%d,cyan,%d,magenta,%d,orange,%d,violet,%d,tagframes,%d,colours,%d/%d\n",
+                  (unsigned long)now, ctTry, ctFrames, ctSeen[0], ctSeen[1], ctSeen[2], ctSeen[3], ctTagFrames, got, want);
+      std::snprintf(ctMsg, sizeof ctMsg, "AWB x%d: %d/%d colours%s, tag %s", ctTry, got, want,
+                    orangeOk ? "" : " ORANGE GONE", ctTagFrames ? "seen" : "none");
+      if (ctFrames == 0) { warn("CAM: no frames", 5000); say("Cam tune failed"); ctStop(); break; }
+      if (got == want) { warn(ctTry ? "CAM OK after AWB" : "CAM OK", 5000); say("Cam tune done"); ctStop(); break; }
+      if (ctTry < cfg::CAM_TUNE_AWB_TRIES) {
+        const int rc = vision.start_awb();
+        ++ctTry;
+        std::printf("CAMTUNE,%lu,awb,%d,rc,%d,errno,%d\n", (unsigned long)now, ctTry, rc, rc == PROS_ERR ? errno : 0);
+        ct = CT::AWB_WAIT; ctT0 = now;
+        say("Cam tune: AWB");
+        break;
+      }
+      char w[20];
+      std::snprintf(w, sizeof w, "CAM %d/%d%s", got, want, orangeOk ? "" : " no orng");
+      warn(w, 8000); say("Cam: washed out?");
+      ctStop();
+      break;
+    }
+    default: break;
+  }
+}
+
 // ------------------------------ auto place hook ------------------------------
 // Called every loop while the state machine is in PLACE. Non-blocking. Returns true when DONE.
 // The plate HANGS from its PVC stem (config.hpp PLATE HOLDER): 1) lower until the plate rests on the table,
@@ -466,6 +588,21 @@ static bool placeHook(bool firstCall) {
   static int phase = 0;
   static std::uint32_t tPhase = 0, releasedAt = 0;
   if (firstCall) { phase = 0; tPhase = pros::millis(); releasedAt = 0; armJ.setTarget(cfg::ARM_AUTO_PLACE_DEG); setFj(cfg::FJ_LEVEL_DEG); }
+  if (!armPotOk) {                                    // pots bypassed / broken: TIMED pulses (Sensorless method)
+    const std::uint32_t t = pros::millis() - tPhase;
+    if (phase == 0) {                                 // 1) lower the plate onto the table
+      autoArmMv = -NOPOT_PLACE_DOWN_MV;
+      if (t >= (std::uint32_t)NOPOT_PLACE_DOWN_MS) { phase = 1; tPhase = pros::millis(); autoArmMv = 0; claw(cfg::CLAW_OPEN); }
+      return false;
+    }
+    if (phase == 1) {                                 // 2) hook open, 3) fork down off the cap (no lift!)
+      autoArmMv = -NOPOT_PLACE_DOWN_MV;
+      if (t >= (std::uint32_t)NOPOT_PLACE_RELEASE_MS) { phase = 2; autoArmMv = 0; return true; }
+      return false;
+    }
+    autoArmMv = 0;
+    return true;
+  }
   if (phase == 0) {                                   // 1) lower the plate onto the table
     if ((armPotOk && armJ.atTarget(armDeg)) || pros::millis() - tPhase > 1500) { phase = 1; tPhase = pros::millis(); claw(cfg::CLAW_OPEN); }
     return false;
@@ -558,21 +695,28 @@ void opcontrol() {
     bool newFrame = false, colorFull = false;
     if (loop % cfg::VISION_EVERY_N_LOOPS == 0) newFrame = readVision(tags, blobs, colorFull);
 
-    const bool autoBusy = diningAuto.running() || cc != CC::OFF;
+    const bool autoBusy = diningAuto.running() || cc != CC::OFF || ct != CT::OFF;
     // ---- auto cancel: any NEW press from 1 s after the start ----
     if (autoBusy && pros::millis() - autoStartMs > (std::uint32_t)cfg::AUTO_CANCEL_GRACE_MS && anyPressed()) {
       if (cc != CC::OFF) ccStop();
+      if (ct != CT::OFF) { ctStop(); std::snprintf(ctMsg, sizeof ctMsg, "cancelled"); }
       if (diningAuto.running()) diningAuto.abort("driver cancelled");
       armJ.setTarget(armDeg); setFj(fjGroundDeg);  // hold where we are
       say("Auto cancelled");
       for (int i = 0; i < NBTN; ++i) pressed[i] = false;   // this press only cancels
     }
     ccStep(colorFull, blobs);   // the self-check uses FULL colour frames (every decal set seen once)
+    ctStep(colorFull, blobs, newFrame, tags);
 
     // ---- driver inputs (ignored while the auto / self-check runs) ----
     int armIn = 0, fjIn = 0;
-    if (!diningAuto.running() && cc == CC::OFF && !sysidActive) {
+    if (!diningAuto.running() && cc == CC::OFF && ct == CT::OFF && !sysidActive) {
       const bool faceHeld = held[BA] || held[BB] || held[BX] || held[BY];
+      // CAM TUNE: X + Y held 0.5 s, nothing else (pre-match)
+      if (held[BX] && held[BY] && !held[BA] && !held[BB] && !held[BUP] && !held[BDN] && !held[BLT] && !held[BRT]) {
+        if (ctHoldT0 == 0) ctHoldT0 = pros::millis();
+        else if (pros::millis() - ctHoldT0 >= (std::uint32_t)cfg::CAM_TUNE_HOLD_MS) { ctHoldT0 = 0; ctStart(); }
+      } else ctHoldT0 = 0;
       // STOW: A + X + B + Dup + Ddown held together for 0.5 s (pre-match only)
       if (held[BA] && held[BX] && held[BB] && held[BUP] && held[BDN]) {
         if (stowT0 == 0) stowT0 = pros::millis();
@@ -641,14 +785,17 @@ void opcontrol() {
     AutoOutput out = diningAuto.step(dt, newFrame ? &tags : nullptr, placeDone);
     if (diningAuto.running()) setDrive(out.leftMv, out.rightMv);   // hands off the sticks!
     else if (sysidActive) { const int cmd = sysidStep(newFrame, tags, refHave ? applyEuler(CAM, refD) : CAM); setDrive(cmd, cmd); }
-    else if (cc != CC::OFF) setDrive(0, 0);                         // self-check: robot still
+    else if (cc != CC::OFF || ct != CT::OFF) setDrive(0, 0);        // self-check / cam tune: robot still
     else driverDrive();
     if (autoWasRunning && !diningAuto.running()) {                   // auto just ended
       const auto& t = diningAuto.telemetry();
       if (t.state == AutoState::DONE) say("Auto done");
       else if (std::strcmp(t.abortReason, "driver cancelled") != 0) { say("Auto stopped"); warn(t.abortReason, 5000); }
-      if (t.state == AutoState::DONE) { armJ.setTarget(cfg::ARM_AUTO_CARRY_DEG); setFj(cfg::FJ_LEVEL_DEG); }  // backed out: lift clear
-      else { armJ.setTarget(armDeg); setFj(fjGroundDeg); }
+      if (t.state == AutoState::DONE) {                            // backed out: lift clear
+        armJ.setTarget(cfg::ARM_AUTO_CARRY_DEG); setFj(cfg::FJ_LEVEL_DEG);
+        if (!armPotOk) noPotLiftUntil = pros::millis() + NOPOT_LIFT_MS;   // no pot: timed lift
+      } else { armJ.setTarget(armDeg); setFj(fjGroundDeg); }
+      autoArmMv = 0;
     }
     autoWasRunning = diningAuto.running();
     runArm(armIn, fjIn, dt);
@@ -662,7 +809,8 @@ void opcontrol() {
                           armPotOk ? (armJ.faulted ? "RUN!" : (arm::potAtEnd(armRaw) ? "END" : "")) : potsDisabled ? "OFF" : "POT!",
                           fjGroundDeg, fjGroundTarget,
                           fjPotOk ? (fjJ.faulted ? "RUN!" : (arm::potAtEnd(fjRaw) ? "END" : "")) : potsDisabled ? "OFF" : "POT!");
-      pros::screen::print(pros::E_TEXT_MEDIUM, 4, "cam check: %-40s", cc != CC::OFF ? "running" : ccMsg);
+      pros::screen::print(pros::E_TEXT_MEDIUM, 4, "cam check: %-24s tune: %-30s", cc != CC::OFF ? "running" : ccMsg,
+                          ct != CT::OFF ? "running" : ctMsg);
       pros::screen::print(pros::E_TEXT_MEDIUM, 5, "markers %d/%d blocks  baseline %s  colours %s   ", ccSquares, cfg::CAM_SIDE > 0 ? cfg::N_MARKERS_LEFT_CAM : cfg::N_MARKERS_RIGHT_CAM,
                           haveDecalBaseline() ? "set" : "NOT SET", colorsOn ? "ON" : "off");
       pros::screen::print(pros::E_TEXT_MEDIUM, 6, "claw cmd %4d rc %d err %d  log %s   ", servoLastCmd,
@@ -677,7 +825,7 @@ void opcontrol() {
       case 0:  master.print(0, 0, "%-19s", line1); break;
       case 5:
         if (fjPotOk) master.print(1, 0, "FJ %+4.0f deg         ", fjGroundDeg);
-        else master.print(1, 0, "FJ N/A              ");
+        else master.print(1, 0, potsDisabled ? "FJ: pots off        " : "FJ N/A              ");
         break;
       case 10: {                                            // timed warning first, else a standing joint fault
         const char* w = line3[0] ? line3 : armJ.faulted ? "RUN! arm" : fjJ.faulted ? "RUN! FJ"

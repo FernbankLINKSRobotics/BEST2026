@@ -1,3 +1,58 @@
+# hot_fix_v2 -- FULL match program, Brain SLOT 8 (Dec 5 2026). Replaces hot_fix_v1 in slot 8.
+Same as hot_fix_v1 (axis fix, arm/FlapJack voltage-while-held, v3 map, L1+L2+R1+R2 POTS OFF) plus:
+- CAM TUNE: X + Y held 0.5 s (pre-match, robot on the field in match light). Arm goes level, BRACE colours only, robot
+  still, ~1.2 s look. All 4 brace colours seen -> CAM OK. Missing (orange goes first = washed out; the tags washed out
+  with it) -> auto white balance (start_awb) and look again, up to 3x (~3 s each). Controller line 3: CAM OK /
+  CAM OK after AWB / CAM n/4 no orng. Brain line 4 'tune:' shows the last result. Terminal: CAMTUNE lines.
+  PROS has no exposure/brightness control and an AWB can't be undone -- what the last try leaves is what you play with.
+- Colours (config.hpp VISION_SETS): best guess from the 9 shop frames. Old decal panel OFF, strip orange OFF
+  (new per-colour switch VIS_COLOR_ENABLED). The marker self-check is still not used in matches (no auto-cal pasted,
+  USE_DECAL_REF false): the auto uses field tags + the taped camera position, as before.
+Brain line 0 / controller line 3 at start-up: "hot_fix_v2".
+
+# hot_fix_v1 -- FULL match program, Brain SLOT 8 (renamed Dec 4 2026 from "Flappy", slot 1)
+Folder, project.pros project_name and BUILD_TAG are all hot_fix_v1; `pros mu` uploads to slot 8. Brain line 0 and
+controller line 3 show "hot_fix_v1" at start-up -- if they don't, the Brain is running another program.
+
+# links_vision -- FULL match program (slot 1, "Flappy")
+
+## Dec 4 2026 update (c): BUTTON MAP = layout v3 + POTS OFF switch
+Button map checked line by line against LINKS_701_Driver_Cheat_Sheet_v3 (no newer map exists): left-stick full-speed
+arcade (axis 3 fwd/back, axis 4 turn), right stick half speed (left wins), L1/L2 arm, R1/R2 FlapJack, D-pad claw,
+B/Y/A combos, A+X+B+Up+Down stow, new shoulder press cancels a preset, any press after 1 s cancels the auto.
+ADDED (not on the v3 sheet -- add it): L1+L2+R1+R2 together = POTS OFF, all pot data bypassed:
+  arm + FlapJack plain voltage while held (nothing powered when released); B+L/R setpoint steps refused (POTS OFF);
+  A/B macros do only their claw part ('POTS OFF: claw only'); camera self-check skipped; auto place = timed pulses
+  (NOPOT_PLACE_* in main.cpp, same as Sensorless: tune them) + timed lift after the back-out. Set the carry pose by hand.
+  Press all four again = pots ON, joints hold where they are. Controller line 2 'FJ: pots off', line 3 'POTS OFF (L+R x4)'.
+
+## Dec 4 2026 update (b): ARM / FLAPJACK CONTROL FIXED
+src/main.cpp runArm(): L1/L2 (R1/R2) HELD = plain voltage (ARM_MV / FLAPJACK_MV, same feel as Sensorless); on release
+the closed loop HOLDS where the joint stopped. Soft limits / FlapJack stops / pinned pot ends still enforced.
+Was: the held button moved the target at 60 deg/s; kp x small error could not beat deadband + gravity, the arm fell
+>15 deg behind, the runaway check latched RUN!, and nothing ever cleared it -> arm dead for the rest of the run
+(laptop sim: tripped after 5-20 deg at every arm speed tried). Now every new press / macro / setpoint step / auto
+start clears a RUN! fault. If RUN! comes back right after a macro or on release: the motor runs backwards for the pot
+-> PORT_ARM = -4 (or PORT_FLAPJACK = -5) in config.hpp. Check: L1 must RAISE the arm, R1 must raise the fork tip.
+
+## Dec 4 2026 update
+Unchanged from PROS 8d5fde8 except manual_version/main.cpp: removed the Nov 13 stick X/Y swap (it stacked on the
+Dec 3 port fix and made stick UP turn the robot). src/main.cpp already read the sticks normally.
+Laptop tests (test/): pot_check FAILS 1 -- 'arm level, fork down' (-90) is outside the FlapJack soft limit (-87.9:
+pot end at raw 13 minus the 4 deg margin). ir_counter_test FAILS 2 -- near free speed (42 rpm) with edge flicker
+it counts ~46.5 of 48 per rev (no slack between 42 and the 43 rpm limit). color_ref_test no longer builds (old API).
+
+All five programs ship the SAME include/tracker/ (from the PROS branch, Dec 4 2026 16:50, commit 8d5fde8):
+Dec 2026 pot tables (set 3, arm pot rubber-banded: arm level 2580.5, up 1126.5, bottom 4014; FlapJack level 1339.5,
+down 40, up 2794.5; band flip 2326 ~ +15.7 deg; FlapJack stops at 5 arm positions), the 43-RPM IR counter, the
+per-decal AI Vision colour sets, drive ports LEFT = 2 / RIGHT = -1. Keep include/tracker/ identical in every program:
+after pasting new numbers into one config.hpp, copy that file into the others.
+Each folder is a complete PROS 4.2.3 project with its own name + Brain slot: open it, `pros make clean`, `pros mu`.
+Syntax-checked against the PROS headers with g++ (Dec 4); not built with the ARM toolchain -- run `pros make` first.
+
+---
+(older notes below)
+
 # links_vision v5j (Nov 28 2026) -- LINKS BEST Team 701 match program (PROS 4): controls v2 + Dining Room auto + arm-marker camera auto-calibration
 
 1. `pros c new links_vision` (PROS 4 kernel), copy `include/tracker/` into the project's `include/`, replace `src/main.cpp`.
