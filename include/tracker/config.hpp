@@ -323,11 +323,11 @@ constexpr bool    USE_DECAL_REF  = false;             // true after camera_test 
 struct VisColor { uint8_t r, g, b; float hue_range, sat_range; };   // hue_range 1..40, sat_range 0.1..1
 constexpr int VIS_N_SETS = 3;                                       // indexed by PANEL_BRACE / _STRIP / _OLD_DECAL
 constexpr VisColor VISION_SETS[VIS_N_SETS][4] = {
-  { // PANEL_BRACE (top face of the arm brace, flat, well lit)
-    {0,   229, 255, 10.0f, 0.35f},   // CYAN     (print #00E5FF)   TEACH
-    {255, 0,   160, 10.0f, 0.35f},   // MAGENTA  (print #FF00A0)   TEACH
-    {255, 102, 0,   10.0f, 0.35f},   // ORANGE   (print #FF6600)   TEACH
-    {127, 0,   255, 10.0f, 0.35f}},  // VIOLET   (print #7F00FF)   TEACH
+  { // PANEL_BRACE (top face of the arm brace, flat, well lit) -- taught from a sensor capture, Dec 2026
+    {86,  213, 246, 12.0f, 0.30f},   // CYAN     hue 192 sat .65 (narrow sat: black panel is hue ~204 sat .30)
+    {243, 83,  198,  9.0f, 0.40f},   // MAGENTA  hue 317 sat .66 (hue 9: orange is only 24 deg away)
+    {247, 157, 186,  9.0f, 0.30f},   // ORANGE   hue 341 sat .36 (washed out -> reads salmon pink; check live)
+    {57,  25,  114, 12.0f, 0.45f}},  // VIOLET   hue 262 sat .78 (dark, value .45)
   { // PANEL_STRIP (inner face of the far arm plate, ~50 deg off-axis, in the arm's shadow)
     {0,   229, 255, 10.0f, 0.35f},   // CYAN     TEACH
     {255, 0,   160, 10.0f, 0.35f},   // MAGENTA  TEACH
