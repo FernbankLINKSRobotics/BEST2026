@@ -1,3 +1,23 @@
+# Dec 5 2026: shared config.hpp updated (best-guess AI Vision colours, old-decal panel off, strip orange off via the
+# new per-colour switch VIS_COLOR_ENABLED, CAM TUNE settings). Keep include/tracker/ identical in all programs.
+
+# camera_test (slot 2) -- Camera-test branch 2516c79 + Dec 2026 pot tables
+
+## Dec 4 2026 update
+main.cpp unchanged except the arm pot is read as an absolute value (same as the match program). The new tables
+matter here: auto-cal poses and CAMCHECK use the arm angle from the pot.
+
+All five programs ship the SAME include/tracker/ (from the PROS branch, Dec 4 2026 16:50, commit 8d5fde8):
+Dec 2026 pot tables (set 3, arm pot rubber-banded: arm level 2580.5, up 1126.5, bottom 4014; FlapJack level 1339.5,
+down 40, up 2794.5; band flip 2326 ~ +15.7 deg; FlapJack stops at 5 arm positions), the 43-RPM IR counter, the
+per-decal AI Vision colour sets, drive ports LEFT = 2 / RIGHT = -1. Keep include/tracker/ identical in every program:
+after pasting new numbers into one config.hpp, copy that file into the others.
+Each folder is a complete PROS 4.2.3 project with its own name + Brain slot: open it, `pros make clean`, `pros mu`.
+Syntax-checked against the PROS headers with g++ (Dec 4); not built with the ARM toolchain -- run `pros make` first.
+
+---
+(older notes below)
+
 # camera_test v5 (Nov 28 2026) -- LINKS 701 camera + ARM-MARKER auto-calibration bench test (PROS 4)
 
 1. `pros c new camera_test`, replace `src/main.cpp`, copy the MAIN robot's `include/tracker/` into `include/`

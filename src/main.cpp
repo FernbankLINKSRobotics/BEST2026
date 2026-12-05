@@ -17,8 +17,11 @@
 //   L1/L2 : arm up / down (plain voltage, manual)
 //   X     : CAL dump on/off (table-tag corner lines for tools/calib_fit.py)
 //   Y     : hold the display        RIGHT : colour-tuning view (every colour box + counts per colour);
-//           in that view UP / DOWN = hue range +/-2 and X = saturation range (all 4 colours, live), and the
-//           terminal prints the rows to paste into config.hpp VISION_COLORS
+//           12 colours = 3 decal sets (BRACE / STRIP / DECAL) x 4, swapped through sensor ids 1..4 frame by frame.
+//           In that view:  B = which set: ALL (cycling) -> BRACE -> STRIP -> DECAL (one set held, its boxes alone)
+//                          UP / DOWN = hue range +/-2, X = saturation range (the picked set, or all sets on ALL);
+//                          the terminal prints the rows to paste into config.hpp VISION_SETS
+//                          LEFT = log every marker: predicted vs seen box (MK lines) + unmatched boxes (XBOX lines)
 //   LEFT  : colour detection ON/OFF A/B test        UP / DOWN : which table tag to show
 // PASS
 //   * At CHECK: 12/12 blocks (RIGHT camera; 8/12 if the thin old decals are not reported), no SIDE warning.
@@ -29,6 +32,7 @@
 //   * A table tag at a taped spot reads within 0.5 in.
 #include "main.h"
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <vector>
 #include "tracker/config.hpp"
@@ -49,8 +53,24 @@ static const CameraModel CAM_CONFIG = cameraFromConfig();   // auto-cal result i
 static const CameraModel CAM_PRIOR = cameraNominal();       // tape measure: the auto-cal starting point / prior
 static const char* COLNAME[5] = {"?", "CYAN   ", "MAGENTA", "ORANGE ", "VIOLET "};
 
-// Colour signatures in use (start = config.hpp VISION_COLORS; colour view UP/DOWN/X change them live).
-static float hueR[4], satR[4];
+// Colour signatures in use: 3 decal sets x 4 colours (start = config.hpp VISION_SETS; colour view UP/DOWN/X change
+// the ranges live). Only one set sits in the sensor (ids 1..4) at a time; SetCycle swaps them.
+static const char* SETNAME[cfg::VIS_N_SETS] = {"BRACE", "STRIP", "DECAL"};
+static float hueR[cfg::VIS_N_SETS][4], satR[cfg::VIS_N_SETS][4];
+static SetCycle cyc;
+static void loadSet(int p) {
+  for (int i = 0; i < 4; ++i) {
+    const auto& c = cfg::VISION_SETS[p][i];
+    vision.set_color({(std::uint8_t)(i + 1), c.r, c.g, c.b, hueR[p][i], satR[p][i]});
+  }
+}
+static void printSetRows(int p, const char* when) {  // paste-ready rows for config.hpp VISION_SETS[p]
+  std::printf("\n// VISION_SETS %s rows %s:\n", SETNAME[p], when);
+  for (int i = 0; i < 4; ++i) {
+    const auto& c = cfg::VISION_SETS[p][i];
+    std::printf("    {%d, %d, %d, %.1ff, %.2ff},   // %s\n", c.r, c.g, c.b, hueR[p][i], satR[p][i], COLNAME[i + 1]);
+  }
+}
 static void dumpSensorColors(const char* when) {     // what the SENSOR holds for ids 1..7 right now
   std::printf("\n// AI Vision colours %s (id: r g b hue sat):\n", when);
   for (int id = 1; id <= 7; ++id) {
@@ -60,22 +80,23 @@ static void dumpSensorColors(const char* when) {     // what the SENSOR holds fo
                 c.saturation_range, c.red, c.green, c.blue, c.hue_range, c.saturation_range);
   }
 }
-static void loadColors() {
-  for (int i = 0; i < 4; ++i) {
-    const auto& c = cfg::VISION_COLORS[i];
-    vision.set_color({(std::uint8_t)(i + 1), c.r, c.g, c.b, hueR[i], satR[i]});
-  }
-}
 
 void initialize() {
   // 1) BEFORE touching it: whatever the last program left in the sensor. Run the OLD VEXcode program first (no power
-  //    cycle in between) and this may print its trained colours -- copy them into config.hpp VISION_COLORS.
+  //    cycle in between) and this may print its trained colours -- only a starting point: config.hpp VISION_SETS
+  //    wants each decal's colours taught WHERE THAT DECAL SITS.
   dumpSensorColors("left in the sensor by the LAST program (e.g. VEXcode)");
   vision.reset();
   vision.set_tag_family(pros::AivisionTagFamily::tag_21H7);
-  for (int i = 0; i < 4; ++i) { hueR[i] = cfg::VISION_COLORS[i].hue_range; satR[i] = cfg::VISION_COLORS[i].sat_range; }
-  loadColors();
-  dumpSensorColors("now loaded by camera_test (config.hpp VISION_COLORS)");
+  for (int p = 0; p < cfg::VIS_N_SETS; ++p)
+    for (int i = 0; i < 4; ++i) { hueR[p][i] = cfg::VISION_SETS[p][i].hue_range; satR[p][i] = cfg::VISION_SETS[p][i].sat_range; }
+  for (int p = 0; p < cfg::VIS_N_SETS; ++p) {   // load + read back each set once: what the sensor really accepts
+    loadSet(p);
+    char when[64]; std::snprintf(when, sizeof when, "set %s now loaded (config.hpp VISION_SETS)%s", SETNAME[p],
+                                 cfg::VIS_SET_ENABLED[p] ? "" : " -- DISABLED");
+    dumpSensorColors(when);
+  }
+  loadSet(cyc.reset(pros::millis()));
   vision.enable_detection_types(pros::AivisionModeType::tags, pros::AivisionModeType::colors);
   armMotor.set_brake_mode(pros::E_MOTOR_BRAKE_BRAKE);
   pros::screen::print(pros::E_TEXT_MEDIUM, 0, "LINKS 701 camera test (arm markers) %s corner lens X%.1f Y%+.1f Z%.1f %s",
@@ -119,7 +140,7 @@ void opcontrol() {
     return n >= cfg::MARK_MIN_SOLVE;
   };
   bool haveBase = loadConfigBase();
-  bool calDump = false, hold = false, colourView = false, colorsOn = true, closedLoop = false, above = false;
+  bool calDump = false, hold = false, colourView = false, colorsOn = true, closedLoop = false, above = false, logReq = false;
   int pick = 0, loop = 0;
   double d[3] = {0, 0, 0};
   double hist[30][3]; int hN = 0, hI = 0;
@@ -141,7 +162,7 @@ void opcontrol() {
   long lastHash = 0;
   std::vector<RawTag> tags; std::vector<Blob> blobs;
   while (true) {
-    const int raw = armPot.get_value();
+    const int raw = std::abs(armPot.get_value());   // absolute reading, like the match program
     const bool potOk = arm::potOk(raw);
     const double armDeg = arm::armDegFromRaw(raw);   // measured pot table (config.hpp)
     if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_A) && potOk && sw == Sw::OFF) {
@@ -149,30 +170,48 @@ void opcontrol() {
       goTo(cfg::AUTOCAL_POSES_DEG[0], armDeg);
       std::snprintf(calMsg, sizeof calMsg, "AUTOCAL pose 1/%d ...", cfg::AUTOCAL_N_POSES);
     }
+    // colour view: the sets UP/DOWN/X tune = the held one, or all of them while cycling (ALL)
+    auto tuned = [&](int p) { return cyc.hold < 0 || cyc.hold == p; };
+    auto afterTune = [&](const char* what) {
+      loadSet(cyc.loaded);                       // the set in the sensor now takes the new ranges at once
+      for (int p = 0; p < cfg::VIS_N_SETS; ++p) if (tuned(p)) printSetRows(p, what);
+    };
     if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_B)) {
-      cam = CAM_CONFIG; haveBase = loadConfigBase(); hN = hI = 0; d[0] = d[1] = d[2] = 0;
-      std::snprintf(calMsg, sizeof calMsg, "back to config.hpp");
+      if (colourView) {                 // colour view: B = which set (ALL cycling -> BRACE -> STRIP -> DECAL held)
+        cyc.hold = cyc.hold + 1 >= cfg::VIS_N_SETS ? -1 : cyc.hold + 1;
+        loadSet(cyc.reset(pros::millis()));
+        blobs.clear();
+        std::printf("COLOUR SET %s\n", cyc.hold < 0 ? "ALL (cycling)" : SETNAME[cyc.hold]);
+      } else {
+        cam = CAM_CONFIG; haveBase = loadConfigBase(); hN = hI = 0; d[0] = d[1] = d[2] = 0;
+        std::snprintf(calMsg, sizeof calMsg, "back to config.hpp");
+      }
     }
     if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_X)) {
-      if (colourView) {                 // colour view: X cycles the saturation range of all 4 colours
+      if (colourView) {                 // colour view: X cycles the saturation range of the tuned set(s)
         static const float SAT[] = {0.20f, 0.35f, 0.50f, 0.70f, 1.00f};
         static int si = 1; si = (si + 1) % 5;
-        for (float& v : satR) v = SAT[si];
-        loadColors(); dumpSensorColors("after a saturation change (paste the rows you like)");
+        for (int p = 0; p < cfg::VIS_N_SETS; ++p) if (tuned(p)) for (float& v : satR[p]) v = SAT[si];
+        afterTune("after a saturation change (paste the rows you like)");
       } else calDump = !calDump;
     }
     if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_RIGHT)) colourView = !colourView;
     if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_LEFT)) {
-      colorsOn = !colorsOn;
-      if (colorsOn) vision.enable_detection_types(pros::AivisionModeType::colors);
-      else vision.disable_detection_types(pros::AivisionModeType::colors);
-      winStart = pros::millis(); winReads = winChanges = winTags = 0;
+      if (colourView) logReq = true;    // colour view: log predicted vs seen boxes at the next full frame
+      else {
+        colorsOn = !colorsOn;
+        if (colorsOn) { vision.enable_detection_types(pros::AivisionModeType::colors); loadSet(cyc.reset(pros::millis())); }
+        else vision.disable_detection_types(pros::AivisionModeType::colors);
+        blobs.clear();
+        winStart = pros::millis(); winReads = winChanges = winTags = 0;
+      }
     }
-    if (colourView) {                   // colour view: UP / DOWN widen / narrow the hue range of all 4 colours
+    if (colourView) {                   // colour view: UP / DOWN widen / narrow the hue range of the tuned set(s)
       const int dh = master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_UP) ? 2 : master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_DOWN) ? -2 : 0;
       if (dh) {
-        for (float& v : hueR) v = std::fmin(40.0f, std::fmax(1.0f, v + dh));
-        loadColors(); dumpSensorColors("after a hue-range change (paste the rows you like)");
+        for (int p = 0; p < cfg::VIS_N_SETS; ++p)
+          if (tuned(p)) for (float& v : hueR[p]) v = std::fmin(40.0f, std::fmax(1.0f, v + dh));
+        afterTune("after a hue-range change (paste the rows you like)");
       }
     } else {
       if (master.get_digital_new_press(pros::E_CONTROLLER_DIGITAL_UP)) ++pick;
@@ -191,9 +230,10 @@ void opcontrol() {
       armMotor.move_voltage(armJ.output(armDeg, 0.01, armDeg));
     } else armMotor.move_voltage(lIn * cfg::ARM_MV);
 
-    bool fresh = false;
+    bool fresh = false, colorFull = false;
     if (loop % 2 == 0 && !hold) {
-      tags.clear(); blobs.clear();
+      tags.clear();
+      std::vector<Blob> raw;            // this read's colour boxes (ids 1..4 = the set loaded now)
       long hsh = 0;
       for (const auto& o : vision.get_all_objects()) {
         if (pros::AIVision::is_type(o, pros::AivisionDetectType::tag)) {
@@ -205,8 +245,19 @@ void opcontrol() {
                                    t.u[0], t.v[0], t.u[1], t.v[1], t.u[2], t.v[2], t.u[3], t.v[3]);
         } else if (pros::AIVision::is_type(o, pros::AivisionDetectType::color) && o.id >= 1 && o.id <= 4) {
           const auto& c = o.object.color;
-          blobs.push_back({o.id, c.xoffset + 0.5 * c.width, c.yoffset + 0.5 * c.height, (double)c.width, (double)c.height});
+          raw.push_back({o.id, c.xoffset + 0.5 * c.width, c.yoffset + 0.5 * c.height, (double)c.width, (double)c.height});
           hsh = hsh * 131 + c.xoffset + c.width;
+        }
+      }
+      // colour sets: every read goes to the cycle (its settle time picks the usable ones); a FULL frame = the latest
+      // merged boxes of every enabled set (or of the held set), tagged with their set
+      if (colorsOn) {
+        const int swap = cyc.onFrame(raw.data(), (int)raw.size(), pros::millis());
+        if (swap >= 0) loadSet(swap);
+        if (cyc.full()) {
+          blobs.resize(cfg::VIS_N_SETS * SetCycle::MAXB);
+          blobs.resize(cyc.take(blobs.data(), (int)blobs.size()));
+          colorFull = true;
         }
       }
       fresh = hsh != lastHash;
@@ -217,10 +268,36 @@ void opcontrol() {
         std::printf("AB,%s,tags_per_read=%.2f,updates_per_s=%.1f\n", colorsOn ? "colour_ON" : "colour_OFF", tagsPerRead, updPerSec);
         winStart = pros::millis(); winReads = winChanges = winTags = 0;
       }
+    }
+    // ---- markers: only on a FULL colour frame (every decal set seen once) ----
+    if (colorFull) {
       // with a baseline: self-check prediction; without (or during the sweep): the model, wider search
       const bool useBase = haveBase && sw == Sw::OFF;
       R = markerCheck(cam, side, blobs.data(), (int)blobs.size(), armDeg, useBase, refU, refV, refDeg,
                       useBase ? cfg::REF_SEARCH_PX : 20.0);
+      if (logReq) {                     // colour view LEFT: predicted vs seen box per marker + unmatched boxes
+        logReq = false;
+        std::printf("\n// MK,k,set,colour,pred_u,pred_v,pred_w,pred_h,seen_u,seen_v,seen_w,seen_h,du,dv  (arm %.1f, %s)\n", armDeg,
+                    cyc.hold < 0 ? "ALL sets" : SETNAME[cyc.hold]);
+        std::vector<bool> usedBox(blobs.size(), false);
+        for (int k = 0; k < nm; ++k) {
+          double pu, pv, pw, ph;
+          const bool pred = markerBox(cam, armDeg, mk[k], pu, pv, pw, ph);
+          int bi = -1;
+          if (R.seen[k])
+            for (int i = 0; i < (int)blobs.size(); ++i)
+              if (!usedBox[i] && sameSig(blobs[i], mk[k]) && blobs[i].u == R.u[k] && blobs[i].v == R.v[k]) { bi = i; break; }
+          if (bi >= 0) usedBox[bi] = true;
+          std::printf("MK,%d,%s,%s,", k, SETNAME[mk[k].panel], COLNAME[mk[k].color]);
+          if (pred) std::printf("%.1f,%.1f,%.1f,%.1f,", pu, pv, pw, ph); else std::printf("-,-,-,-,");
+          if (bi >= 0) std::printf("%.1f,%.1f,%.0f,%.0f,%+.1f,%+.1f\n", blobs[bi].u, blobs[bi].v, blobs[bi].w, blobs[bi].h,
+                                   pred ? blobs[bi].u - pu : 0.0, pred ? blobs[bi].v - pv : 0.0);
+          else std::printf("unseen\n");
+        }
+        for (int i = 0; i < (int)blobs.size(); ++i)
+          if (!usedBox[i]) std::printf("XBOX,%s,%s,%.1f,%.1f,%.0f,%.0f\n", blobs[i].set >= 0 ? SETNAME[blobs[i].set] : "?",
+                                       COLNAME[blobs[i].color], blobs[i].u, blobs[i].v, blobs[i].w, blobs[i].h);
+      }
       // model error: how far the seen blocks are from the CURRENT model (no baseline) -- ~1 px after a good A
       {
         double s2 = 0; int n = 0;
@@ -231,7 +308,7 @@ void opcontrol() {
         }
         modelErr = n ? std::sqrt(s2 / n) : 0;
       }
-      if (R.ok && fresh && potOk && std::fabs(armDeg - refDeg) <= cfg::REF_ARM_WINDOW_DEG) {
+      if (R.ok && potOk && std::fabs(armDeg - refDeg) <= cfg::REF_ARM_WINDOW_DEG) {
         for (int j = 0; j < 3; ++j) { d[j] = R.d[j]; hist[hI][j] = R.d[j]; }
         hI = (hI + 1) % 30; if (hN < 30) ++hN;
         for (int j = 0; j < 3; ++j) {
@@ -262,7 +339,7 @@ void opcontrol() {
           else if (pros::millis() - settleT >= 400) { sw = Sw::COLLECT; acc.reset(); }
           break;
         case Sw::COLLECT:
-          if (fresh && R.n > 0 && !R.sideWarn && acc.frames < cfg::AUTOCAL_FRAMES) acc.add(R, armDeg);
+          if (colorFull && R.n > 0 && !R.sideWarn && acc.frames < cfg::AUTOCAL_FRAMES) acc.add(R, armDeg);
           if (acc.frames >= cfg::AUTOCAL_FRAMES) {
             const int added = acc.emit(obs, nObs, 72);
             std::printf("AUTOCAL pose %+.1f: %d blocks averaged over %d frames\n", acc.meanDeg(), added, acc.frames);
@@ -305,13 +382,16 @@ void opcontrol() {
                           colorsOn ? "ON " : "OFF", calDump ? "ON " : "off", potOk ? "" : "POT! ", armDeg, closedLoop ? "->target" : "",
                           hold ? "HOLD" : "");
       if (colourView) {
-        int cnt[5] = {0, 0, 0, 0, 0};
-        for (const auto& b : blobs) if (b.color >= 1 && b.color <= 4) ++cnt[b.color];
-        pros::screen::print(pros::E_TEXT_MEDIUM, 8, "boxes C%d M%d O%d V%d | hue +/-%.0f sat %.2f (UP/DOWN hue, X sat)     ",
-                            cnt[1], cnt[2], cnt[3], cnt[4], hueR[0], satR[0]);
+        int cnt[cfg::VIS_N_SETS][5] = {};
+        for (const auto& b : blobs) if (b.color >= 1 && b.color <= 4 && b.set >= 0 && b.set < cfg::VIS_N_SETS) ++cnt[b.set][b.color];
+        const int ts = cyc.hold >= 0 ? cyc.hold : 0;   // the ranges shown = the held set's (or BRACE on ALL)
+        pros::screen::print(pros::E_TEXT_MEDIUM, 8, "set %-5s B%d%d%d%d S%d%d%d%d D%d%d%d%d hue %.0f sat %.2f (B set, UP/DN, X, LEFT log)  ",
+                            cyc.hold < 0 ? "ALL" : SETNAME[cyc.hold], cnt[0][1], cnt[0][2], cnt[0][3], cnt[0][4], cnt[1][1], cnt[1][2],
+                            cnt[1][3], cnt[1][4], cnt[2][1], cnt[2][2], cnt[2][3], cnt[2][4], hueR[ts][0], satR[ts][0]);
         for (int i = 0; i < 6; ++i) {
-          if (i < (int)blobs.size()) pros::screen::print(pros::E_TEXT_MEDIUM, 2 + i, "%s box at (%3.0f, %3.0f) %2.0fx%2.0f px              ",
-                                                         COLNAME[blobs[i].color], blobs[i].u, blobs[i].v, blobs[i].w, blobs[i].h);
+          if (i < (int)blobs.size()) pros::screen::print(pros::E_TEXT_MEDIUM, 2 + i, "%s %s box at (%3.0f, %3.0f) %2.0fx%2.0f px          ",
+                                                         blobs[i].set >= 0 ? SETNAME[blobs[i].set] : "?    ", COLNAME[blobs[i].color],
+                                                         blobs[i].u, blobs[i].v, blobs[i].w, blobs[i].h);
           else pros::screen::print(pros::E_TEXT_MEDIUM, 2 + i, "                                                ");
         }
       } else {
