@@ -1,4 +1,4 @@
-// ir_test v5o (Dec 5 2026) -- LINKS 701 bench test for the two IR wheel encoders (BEST IR Sensor Kit + wheel decals) (PROS 4).
+// ir_test v5p (Dec 5 2026) -- LINKS 701 bench test for the two IR wheel encoders (BEST IR Sensor Kit + wheel decals) (PROS 4).
 // Uses the MATCH program's config.hpp (ports, stripes, wheel size, IR_ANALOG) and the SAME edge counter
 // (tracker/ir_counter.hpp), so what passes here is what the robot will count.
 // Build: this folder is a complete PROS project (its own name + Brain slot, so it can't be confused with the match
@@ -48,9 +48,20 @@ constexpr int TEST_MV = 4000;
 
 static pros::Controller master(pros::E_CONTROLLER_MASTER);
 static pros::Motor leftDrive(cfg::PORT_LEFT_DRIVE), rightDrive(cfg::PORT_RIGHT_DRIVE);
-static pros::adi::Port rxL(cfg::ADI_IR_RECEIVER, cfg::IR_ANALOG ? pros::E_ADI_ANALOG_IN : pros::E_ADI_DIGITAL_IN);
-static pros::adi::Port rxR(cfg::ADI_ENC_RIGHT_RX, cfg::IR_ANALOG ? pros::E_ADI_ANALOG_IN : pros::E_ADI_DIGITAL_IN);
-static pros::adi::DigitalOut txL(cfg::ADI_IR_EMITTER, true), txR(cfg::ADI_IR_TX_RIGHT, true);
+// v5p (Dec 5 2026): the 3-wire ports are created in initialize(), the same way the match program does it, NOT as
+// global objects. As globals they were built before PROS had started the 3-wire ports, and the emitter "HIGH" never
+// reached the right emitter (F): its LED stayed dark in ir_test but lit in the match program, so the right receiver
+// saw nothing and every ir_test capture showed the right side "dead". The emitters are also set HIGH again every
+// 100 ms, and the screen shows what was sent.
+static pros::adi::Port* rxLp = nullptr;
+static pros::adi::Port* rxRp = nullptr;
+static pros::adi::DigitalOut* txL = nullptr;
+static pros::adi::DigitalOut* txR = nullptr;
+static int txLrc = 0, txRrc = 0;                      // last set_value() result (PROS_ERR = rejected)
+static void emittersOn() {
+  txLrc = txL->set_value(true);
+  txRrc = txR->set_value(true);
+}
 
 static EdgeCounter L, R;
 
@@ -73,13 +84,13 @@ static void pollTask() {                              // 1 ms, like the match pr
   while (true) {
     if (modeChange) {                                 // switch the port type here, between samples
       const auto c = wantAnalog ? pros::E_ADI_ANALOG_IN : pros::E_ADI_DIGITAL_IN;
-      rxL.set_config(c); rxR.set_config(c);
+      rxLp->set_config(c); rxRp->set_config(c);
       L.analog = R.analog = wantAnalog; L.resetLearning(); R.resetLearning();
       modeChange = false;
     }
     const long now = (long)pros::millis();            // real time: delay(1) can stretch
-    L.feed(rxL.get_value(), dirL, now);
-    R.feed(rxR.get_value(), dirR, now);
+    L.feed(rxLp->get_value(), dirL, now);
+    R.feed(rxRp->get_value(), dirR, now);
     if (capOn && capBuf && capN < CAP_MAX) {
       CapRow& r = capBuf[capN];
       r.t = (std::uint32_t)now; r.rawL = (std::int16_t)L.raw; r.rawR = (std::int16_t)R.raw;
@@ -91,7 +102,7 @@ static void pollTask() {                              // 1 ms, like the match pr
 }
 
 static void titleLine() {
-  pros::screen::print(pros::E_TEXT_MEDIUM, 0, "IR TEST v5o  drive L %d R %d  IR rx L %c R %c  %d stripes %.1f in  max %.0f rpm   ",
+  pros::screen::print(pros::E_TEXT_MEDIUM, 0, "IR TEST v5p  drive L %d R %d  IR rx L %c R %c  %d stripes %.1f in  max %.0f rpm   ",
                       cfg::PORT_LEFT_DRIVE, cfg::PORT_RIGHT_DRIVE, cfg::ADI_IR_RECEIVER, cfg::ADI_ENC_RIGHT_RX,
                       cfg::ENC_STRIPES, cfg::WHEEL_DIAM_IN, cfg::IR_MAX_WHEEL_RPM);
 }
@@ -101,6 +112,12 @@ void initialize() {
   titleLine();
   leftDrive.set_brake_mode(pros::E_MOTOR_BRAKE_COAST);
   rightDrive.set_brake_mode(pros::E_MOTOR_BRAKE_COAST);
+  const auto rxMode = cfg::IR_ANALOG ? pros::E_ADI_ANALOG_IN : pros::E_ADI_DIGITAL_IN;
+  txL = new pros::adi::DigitalOut(cfg::ADI_IR_EMITTER, true);     // emitters first (as the match program)
+  txR = new pros::adi::DigitalOut(cfg::ADI_IR_TX_RIGHT, true);
+  rxLp = new pros::adi::Port(cfg::ADI_IR_RECEIVER, rxMode);
+  rxRp = new pros::adi::Port(cfg::ADI_ENC_RIGHT_RX, rxMode);
+  emittersOn();
   static pros::Task t(pollTask, "ir-poll");
 }
 void disabled() {}
@@ -171,7 +188,7 @@ static void writeCapture() {
   FILE* f = pros::usd::is_installed() ? std::fopen(name, "w") : nullptr;
   capFile = f;
   if (!f) std::printf("\n==== IR CAPTURE BEGIN (no SD card: copy from here to IR CAPTURE END) ====\n");
-  out("# ir_test v5o capture: ENC_STRIPES %d, WHEEL_DIAM_IN %.2f, IR_MAX_WHEEL_RPM %.1f, IR_MIN_EDGE_MS %.2f, IR_MIN_STABLE_MS %.2f, IR_MIN_SPAN %d, IR_ANALOG cfg %d\n",
+  out("# ir_test v5p capture: ENC_STRIPES %d, WHEEL_DIAM_IN %.2f, IR_MAX_WHEEL_RPM %.1f, IR_MIN_EDGE_MS %.2f, IR_MIN_STABLE_MS %.2f, IR_MIN_SPAN %d, IR_ANALOG cfg %d\n",
       cfg::ENC_STRIPES, cfg::WHEEL_DIAM_IN, cfg::IR_MAX_WHEEL_RPM, cfg::IR_MIN_EDGE_MS, cfg::IR_MIN_STABLE_MS, cfg::IR_MIN_SPAN, (int)cfg::IR_ANALOG);
   out("mode,step,cmd_mv,t_ms,rawL,rawR,countL,countR,flickL,flickR\n");
   int lines = 0;
@@ -237,6 +254,7 @@ void opcontrol() {
     if (lmv != 0) dirL = lmv < 0 ? -1 : 1;            // single channel: direction from the command (hand-turned = +)
     if (rmv != 0) dirR = rmv < 0 ? -1 : 1;
 
+    if (loop % 10 == 0) emittersOn();                 // keep both emitters HIGH (LEDs on)
     if (pros::millis() - lastRate >= 500) {
       const double s = (pros::millis() - lastRate) / 1000.0;
       rateL = (L.count - lastL) / s; rateR = (R.count - lastR) / s;
@@ -258,8 +276,9 @@ void opcontrol() {
       if (analog) pros::screen::print(pros::E_TEXT_MEDIUM, 5, "analog span L %4d (%4d..%4d)  R %4d (%4d..%4d)  need %d   ",
                                       L.span(), L.mn, L.mx, R.span(), R.mn, R.mx, cfg::IR_MIN_SPAN);
       else pros::screen::print(pros::E_TEXT_MEDIUM, 5, "expect %d counts per wheel revolution; raw should flip 0/1      ", perRev);
-      pros::screen::print(pros::E_TEXT_MEDIUM, 6, "drive L %5d mV  R %5d mV   config IR_ANALOG = %s      ", lmv, rmv,
-                          cfg::IR_ANALOG ? "true" : "false");
+      pros::screen::print(pros::E_TEXT_MEDIUM, 6, "drive L %5d mV  R %5d mV  IR_ANALOG %s  emit %c=%s %c=%s   ", lmv, rmv,
+                          cfg::IR_ANALOG ? "true" : "false", cfg::ADI_IR_EMITTER, txLrc == PROS_ERR ? "ERR" : "ON",
+                          cfg::ADI_IR_TX_RIGHT, txRrc == PROS_ERR ? "ERR" : "ON");
       // CSV: same first 10 columns as v5m, flicker L/R appended at the end
       std::printf("IR,%lu,%s,%d,%ld,%d,%ld,%.1f,%.1f,%d,%d,%ld,%ld\n", (unsigned long)pros::millis(), analog ? "A" : "D", L.raw, L.count,
                   R.raw, R.count, rateL, rateR, lmv, rmv, L.flicker, R.flicker);

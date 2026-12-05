@@ -16,7 +16,7 @@
 
 namespace trk {
 
-enum class AutoState { IDLE, ENTER, SEARCH, APPROACH, COMMIT, PLACE, BACKOUT, DONE, ABORT };
+enum class AutoState { IDLE, ENTER, SEARCH, APPROACH, COMMIT, PLACE, BACKOUT, DONE, ABORT, RETRY };
 
 inline const char* stateName(AutoState s) {
   switch (s) {
@@ -24,6 +24,7 @@ inline const char* stateName(AutoState s) {
     case AutoState::SEARCH: return "SEARCH";   case AutoState::APPROACH: return "APPROACH";
     case AutoState::COMMIT: return "COMMIT";   case AutoState::PLACE: return "PLACE";
     case AutoState::BACKOUT: return "BACKOUT"; case AutoState::DONE: return "DONE";
+    case AutoState::RETRY: return "RETRY";
     default: return "ABORT";
   }
 }
@@ -79,6 +80,7 @@ class DiningAuto {
     searchDir_ = (searchDir >= 0) ? 1 : -1;
     tState_ = 0; tTotal_ = 0; travel_ = 0; lastL_ = lastR_ = 0; rejects_ = 0; reinits_ = 0; odoV_ = odoW_ = 0; haveOdo_ = false; haveOdoLeft_ = false; vlMeas_ = 0; kScale_ = 1.0;
     yaw4_ = 0; haveYaw_ = false; whiskerUsed_ = false; whiskerRise_ = bumperRise_ = false; creep_ = 0;
+    searchT_ = 0; sweepPhase_ = 0; sweepT_ = 0; round_ = 0; advancing_ = false; advance_ = 0; retries_ = 0;
     tel_ = AutoTelemetry{};
     go(AutoState::ENTER);
   }
@@ -171,7 +173,7 @@ class DiningAuto {
     // 2b) CONTACT SWITCHES
     if (bumperRise_ && (state_ == AutoState::ENTER || state_ == AutoState::SEARCH ||
                         state_ == AutoState::APPROACH || state_ == AutoState::COMMIT))
-      abort("front bumper hit");
+      retry("front bumper hit");
     if (whiskerRise_ && !whiskerUsed_ && ekf_.valid && haveYaw_ &&
         (state_ == AutoState::APPROACH || state_ == AutoState::COMMIT)) {
       handleWhisker();
@@ -192,15 +194,41 @@ class DiningAuto {
         else if (travel_ >= cfg::ENTER_DIST_IN) go(AutoState::SEARCH);
         break;
 
-      case AutoState::SEARCH:
-        wCmd = searchDir_ * cfg::SEARCH_W_RADPS;
-        if (ekf_.valid) go(AutoState::APPROACH);
-        else if (tState_ > cfg::SEARCH_TIMEOUT_S) abort("no table tag found");
+      case AutoState::SEARCH: {
+        // Dec 5 2026: SWEEP back and forth (searchDir first, then the other way, then back to centre); no table tag ->
+        // drive in another SEARCH_ADVANCE_IN and sweep again, SEARCH_ROUNDS sweeps in all.
+        searchT_ += dt;
+        if (ekf_.valid) { go(AutoState::APPROACH); break; }
+        if (searchT_ > cfg::SEARCH_TIMEOUT_S) { abort("no table tag found"); break; }
+        if (advancing_) {
+          vCmd = cfg::ENTER_V_INPS;
+          advance_ += std::fabs(v) * dt;
+          if (advance_ >= cfg::SEARCH_ADVANCE_IN) { advancing_ = false; sweepPhase_ = 0; sweepT_ = 0; }
+          break;
+        }
+        const double A = deg2rad(cfg::SEARCH_SWEEP_DEG);       // timed sweep phases: +A, -2A, +A
+        const double dur = (sweepPhase_ == 1 ? 2.0 * A : A) / cfg::SEARCH_W_RADPS;
+        wCmd = (sweepPhase_ == 1 ? -1 : 1) * searchDir_ * cfg::SEARCH_W_RADPS;
+        sweepT_ += dt;
+        if (sweepT_ >= dur) {
+          sweepT_ = 0;
+          if (++sweepPhase_ > 2) {
+            if (++round_ < cfg::SEARCH_ROUNDS) { advancing_ = true; advance_ = 0; }
+            else abort("no table tag found");
+          }
+        }
+        break;
+      }
+
+      case AutoState::RETRY:
+        // lost the table on the way in: back out, forget the old estimate, sweep again (AUTO_MAX_RETRIES times)
+        vCmd = -cfg::ENTER_V_INPS;
+        if (travel_ >= cfg::RETRY_BACK_IN) { sweepPhase_ = 0; sweepT_ = 0; advancing_ = false; go(AutoState::SEARCH); }
         break;
 
       case AutoState::APPROACH: {
-        if (ekf_.sinceUpdate > cfg::LOST_TIMEOUT_S) { abort("track lost"); break; }
-        if (ekf_.sigmaMax() > cfg::MAX_SIGMA_IN)    { abort("estimate too uncertain"); break; }
+        if (ekf_.sinceUpdate > cfg::LOST_TIMEOUT_S) { retry("track lost"); break; }
+        if (ekf_.sigmaMax() > cfg::MAX_SIGMA_IN)    { retry("estimate too uncertain"); break; }
         // Point the robot's centerline (which carries the plate) at the table.
         const double bearing = std::atan2(ey, ekf_.x);
         wCmd = clampAbs(cfg::KP_TURN * bearing, cfg::W_MAX_RADPS);
@@ -210,14 +238,14 @@ class DiningAuto {
         const bool aligned = std::fabs(ey) < cfg::COMMIT_MAX_EY_IN;
         if (ex < cfg::COMMIT_EX_IN && aligned) go(AutoState::COMMIT);
         else if (!tagWillStayVisible() && aligned) go(AutoState::COMMIT);
-        else if (!tagWillStayVisible() && ex < cfg::COMMIT_EX_IN) abort("lost view while misaligned");
+        else if (!tagWillStayVisible() && ex < cfg::COMMIT_EX_IN) retry("lost view while misaligned");
         break;
       }
 
       case AutoState::COMMIT:
         // Blind: the plate is about to cover the tag. Drive straight and let the
         // EKF "coast" on the motion model until it says the plate is on target.
-        vCmd = cfg::V_MIN_INPS + 2.0;
+        vCmd = cfg::COMMIT_V_INPS;
         // Keep steering at where the coasting estimate says the table is.
         wCmd = clampAbs(cfg::KP_TURN * std::atan2(ey, std::fmax(ekf_.x, 1.0)), cfg::W_MAX_RADPS);
         // Stop commanding early: the sled keeps rolling about v*tau after we cut power.
@@ -250,7 +278,11 @@ class DiningAuto {
     if (!running() && state_ != AutoState::PLACE) { vCmd = wCmd = 0; }
     double l = 0, r = 0;
     if (vCmd != 0 || wCmd != 0) drive_.commandFor(vCmd, wCmd, l, r);
-    l = clampAbs(l, cfg::MC55_MAX_MV); r = clampAbs(r, cfg::MC55_MAX_MV);
+    // Keep both wheels inside the range where the speed model is linear and the IR count is exact
+    // (config.hpp AUTO_WHEEL_MAX_MV). Scale BOTH together so the curve the controller asked for is kept.
+    const double cap = std::fmin(cfg::AUTO_WHEEL_MAX_MV, (double)cfg::MC55_MAX_MV);
+    const double big = std::fmax(std::fabs(l), std::fabs(r));
+    if (big > cap) { l *= cap / big; r *= cap / big; }
     lastL_ = l; lastR_ = r;
     out.leftMv = l; out.rightMv = r;
     tel_.state = state_;
@@ -259,6 +291,12 @@ class DiningAuto {
 
  private:
   void go(AutoState s) { state_ = s; tState_ = 0; }
+  void retry(const char* why) {
+    if (retries_ >= cfg::AUTO_MAX_RETRIES) { abort(why); return; }
+    ++retries_; tel_.abortReason = why;           // last reason shown; the auto keeps going
+    ekf_.reset(); haveYaw_ = false; rejects_ = 0; travel_ = 0;
+    go(AutoState::RETRY);
+  }
 
   void handleFrame(const std::vector<RawTag>& frame, double v, double w) {
     const double lat = cfg::VISION_LATENCY_MS / 1000.0;
@@ -361,6 +399,7 @@ class DiningAuto {
   double odoL_ = 0, odoR_ = 0, odoV_ = 0, odoW_ = 0;
   bool haveOdoLeft_ = false; double vlMeas_ = 0, kScale_ = 1.0;
   int reinits_ = 0;
+  double searchT_ = 0, sweepT_ = 0, advance_ = 0; int sweepPhase_ = 0, round_ = 0, retries_ = 0; bool advancing_ = false;
   double tState_ = 0, tTotal_ = 0, travel_ = 0, lastL_ = 0, lastR_ = 0;
 };
 

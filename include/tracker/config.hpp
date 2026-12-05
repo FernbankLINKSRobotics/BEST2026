@@ -21,7 +21,9 @@ namespace cfg {
 constexpr int PORT_LEFT_DRIVE  = 2;    // port 2 -> LEFT wheel
 constexpr int PORT_RIGHT_DRIVE = -1;   // port 1 -> RIGHT wheel (reversed)
 constexpr int PORT_ARM         = 4;    // MC55 -> main 4-bar arm motor
-constexpr int PORT_FLAPJACK    = 5;    // MC55 -> FlapJack end (wrist) motor
+constexpr int PORT_FLAPJACK    = -5;   // MC55 -> FlapJack end (wrist) motor. REVERSED (Dec 5 2026): + volts must RAISE
+                                       //   the tip (pot raw rises). With +5, R1 lowered the tip, so the soft limits
+                                       //   blocked the wrong button at each stop and the hold loop pushed the wrong way.
 constexpr int PORT_AIVISION    = 10;   // AI Vision Sensor
 
 // ---------------- 3-wire ports (A-H) ----------------
@@ -44,7 +46,9 @@ constexpr char ADI_IR_EMITTER  = 'H';  // LEFT wheel IR emitter, driven HIGH = o
 // D-pad ALONE (no face button held at the press) = claw: LEFT open, RIGHT closed, UP finger up, DOWN finger down.
 // B = presets: B+L1/L2 next arm setpoint above/below, B+R1/R2 next FlapJack angle, B+Dup PLATE CARRY,
 //     B+Ddown PLATE CHECK.   A = pickup heights: A+Dup DOOR OPEN, A+Dleft TOP 3 BREAD, A+Dright MEAT LEVEL 2,
-//     A+Ddown LEVEL 1.   Y = auto only: Y+Dleft / Y+Dright start the Dining Room auto (left / right search).
+//     A+Ddown LEVEL 1.   Y+Dleft / Y+Dright start the Dining Room auto (left / right search).
+// FLAPJACK-ONLY (Dec 5 2026, not on the v3 sheet): Y+Dup FJ to +15 deg, Y+Ddown FJ to 0 deg (level). The arm is not
+//     touched (it keeps holding / moving to its own target); the angle is clamped to the stops for where the arm is.
 // X = pre-match: while X is held, A+D-pad and B+D-pad macros are blocked. STOW = A+X+B+Dup+Ddown held 0.5 s.
 // Auto: any NEW button press from 1 s after the start cancels it (driver takes over).
 // L1+L2+R1+R2 together: both potentiometers OFF (arm / FlapJack on plain voltage) / back ON. Works any time.
@@ -53,11 +57,19 @@ constexpr int    FLAPJACK_MV = 5000;
 constexpr int    LEFT_PRIORITY_DB  = 15;    // left stick beyond this (of 127) -> right stick ignored
 constexpr double RIGHT_STICK_SCALE = 0.5;   // slow drive on the right stick
 constexpr double SETPOINT_MIN_STEP_DEG = 3.0;   // B+L/R stepping skips a setpoint closer than this
+constexpr double FJ_ONLY_UP_DEG   = 15.0;   // Y+Dup:   FlapJack-only preset (ground angle, arm untouched)
+constexpr double FJ_ONLY_DOWN_DEG = 0.0;    // Y+Ddown: FlapJack-only preset (level)
 constexpr int    STOW_HOLD_MS      = 500;   // all five stow buttons held this long
 constexpr int    AUTO_CANCEL_GRACE_MS = 1000;   // new presses are ignored for this long after the auto starts
 constexpr double FJ_SETPOINTS_DEG[7] = {-90, -45, -15, 0, 15, 45, 90};   // B+R1/R2 (angle to the ground)
 
-// ---------------- ARM + FLAPJACK POTENTIOMETERS (pot_test readings, Dec 2026, set 3: arm pot rubber-banded) ----------------
+// ---------------- ARM + FLAPJACK POTENTIOMETERS (SET 4: competition re-measure Dec 5 2026, handwritten sheet IMG_4019) ----------------
+// Set 4 replaces set 3 (Dec 4). Every reading moved: arm +114..+141 counts, FlapJack about -150. Points marked
+// ESTIMATE were NOT on the sheet: they are the set-3 values moved by the same shift / converted by angle (re-measure
+// with pot_test when there is time). ARM: the full-bottom reading would now be ~4155, PAST the pot's end (4095): the
+// arm pot pins at 4095 about 72 deg below level, so the arm's lower soft limit is now ~-71.8 deg (was -75.3).
+// FLAPJACK: fork straight down with the arm level pins the pot (END = 10): the fork can only reach about -78 deg
+// there (pot end + 4 deg margin) -- DOOR OPEN's -90 gets clamped.
 // Raw -> degrees is a PIECEWISE-LINEAR table through measured points (arm ~16.2 counts/deg above level, ~19.0 below;
 // FlapJack ~16.2 above level, ~14.4 below). Points sorted by RAW (ascending); beyond the ends the end segments extend.
 // GEAR PLAY: at arm level the arm pot could be moved ~67 counts (~4 deg) without the arm moving (Nov 28). The ARM pot
@@ -71,25 +83,28 @@ constexpr bool USE_ARM_POT = true;
 constexpr bool USE_FJ_POT  = true;     // the Consumable Kit lists ONE pot -- confirm a second is allowed
 // Driver: L1 + L2 + R1 + R2 pressed together switches BOTH pots off (arm / FlapJack on plain voltage, like an
 // unplugged pot) and on again. The controller shows "POTS OFF".
-constexpr double ARM_RAW_SHIFT = 0.0;  // re-zero after a slip: (new level reading) - 2580.5
-constexpr double FJ_RAW_SHIFT  = 0.0;  // re-zero after a slip: (new level reading, arm level) - 1339.5
+constexpr double ARM_RAW_SHIFT = 0.0;  // re-zero after a slip: (new level reading) - 2721.5
+constexpr double FJ_RAW_SHIFT  = 0.0;  // re-zero after a slip: (new level reading, arm level) - 1190.5
 constexpr int    ARM_CAL_N = 3;
-constexpr double ARM_CAL_RAW[ARM_CAL_N] = {1126.5, 2580.5, 4014.0};   // arm straight UP | LEVEL | full bottom
+constexpr double ARM_CAL_RAW[ARM_CAL_N] = {1240.5, 2721.5, 4155.5};   // arm straight UP 1240-41 | LEVEL 2721-22 |
+                                                                      //   full bottom ESTIMATE (set-3 slope 19.0/deg)
 constexpr double ARM_CAL_DEG[ARM_CAL_N] = {90.0,   0.0,    -75.5};    //   (raising the arm LOWERS the raw value;
                                                                       //    -75.5 = CAD angle with the fork on the floor)
-constexpr double ARM_BAND_FLIP_RAW = 2326.0;  // arm pot rubber band goes slack / reverses here (measured, Dec 2026)
+constexpr double ARM_BAND_FLIP_RAW = 2230.0;  // ESTIMATE: set-3 flip (2326 = 15.7 deg) moved to the new table -- RE-MEASURE
 // The FlapJack pot reads the fork's angle to the GROUND (it does not follow the arm). Measured with the ARM LEVEL:
 constexpr int    FJ_CAL_N = 3;
-constexpr double FJ_CAL_RAW[FJ_CAL_N] = {40.0,  1339.5, 2794.5};      // fork straight DOWN | LEVEL | straight UP
+constexpr double FJ_CAL_RAW[FJ_CAL_N] = {-109.0, 1190.5, 2617.5};     // fork straight DOWN ESTIMATE (pinned: END 10;
+                                                                      //   set-3 slope 14.44/deg) | LEVEL 1190-91 | UP 2617-18
 constexpr double FJ_CAL_DEG[FJ_CAL_N] = {-90.0, 0.0,    90.0};        //   (raising the fork tip RAISES the raw value)
 constexpr bool   FJ_POT_RELATIVE_TO_ARM = false;   // false: pot = ground angle (measured). true = old assumption.
 // The same fork angle reads higher the higher the arm is (fork level: 1257.5 at arm bottom, 1339.5 level,
 // 1470.5 arm up, 1760 arm full back; fork straight up: 2794.5 level, 2933.5 arm up). That SHIFT (counts) is taken
 // off before the table above is used, blended by arm position:
 constexpr int    FJ_SHIFT_N = 4;
-constexpr double FJ_SHIFT_ARM_RAW[FJ_SHIFT_N] = {20.0,  1126.5, 2580.5, 4014.0};   // arm full back | up | level | bottom
-constexpr double FJ_SHIFT_COUNTS[FJ_SHIFT_N]  = {420.5, 135.0,  0.0,    -82.0};    // up: fork-level 131 / fork-up 139 avg
-                                                                                   // back: one reading (RE-MEASURE: 2x Nov)
+constexpr double FJ_SHIFT_ARM_RAW[FJ_SHIFT_N] = {25.0,  1240.5, 2721.5, 4085.0};   // arm full back | up | level | bottom
+constexpr double FJ_SHIFT_COUNTS[FJ_SHIFT_N]  = {213.0, 109.5,  0.0,    -82.0};    // set 4: back = fork UP 2830.5 - 2617.5;
+                                                                                   // up = fork-level 105 / fork-up 114 avg;
+                                                                                   // bottom ESTIMATE (set 3, not re-measured)
 // The pots read 10 .. 4095 end to end. At either end the reading STOPS changing, so the angle beyond it is unknown:
 // the code never pushes a joint further into a pinned end (POT_END_COUNTS from it).
 constexpr int    POT_RAW_MIN = 10, POT_RAW_MAX = 4095;
@@ -97,12 +112,13 @@ constexpr int    POT_END_COUNTS = 3;          // within this of an end = "pinned
 // Pot health: a connected pot never reads below 10, so < POT_FAULT_LO = unplugged / broken wire. (4095 can be a real
 // position, so the top end cannot be used as a fault.)
 constexpr int    POT_FAULT_LO = 5, POT_FAULT_HI = 4095;
-// NOTE: the arm uses raw 20 .. 4016 of the pot's 10 .. 4095 -- almost all of it. Re-check after any rebuild.
+// NOTE (set 4): the arm uses raw 25 .. 4095 -- it now runs INTO the pot's top end before full bottom. Re-check after any rebuild.
 // ARM limits, in raw counts (converted below). Stow = all the way back.
-constexpr int    ARM_RAW_LIMIT_BACK = 22;     // full back reads 20 (~158.5 deg): stop 2 counts short of it
-constexpr int    ARM_RAW_STOW       = 30;     // stow target: just short of that stop
-constexpr int    ARM_RAW_LIMIT_DOWN = 4010;   // full bottom reads 4012..4016 (-75.5 deg): stop just short of it
-constexpr int    ARM_RAW_START      = 494;    // start position in the 24 in cube (494..495, ~129.2 deg)
+constexpr int    ARM_RAW_LIMIT_BACK = 27;     // set 4: full back reads 25: stop 2 counts short of it
+constexpr int    ARM_RAW_STOW       = 35;     // stow target: just short of that stop
+constexpr int    ARM_RAW_LIMIT_DOWN = 4085;   // set 4: the pot pins at 4095 before the arm reaches bottom -> stop at 4085
+                                              //   (~-71.8 deg). If the arm needs to go lower, re-mesh the arm pot gear.
+constexpr int    ARM_RAW_START      = 481;    // set 4: start position in the 24 in cube ("A DOWN" 481-482)
 // FLAPJACK stops depend on where the arm is (the fork hits the brace / the floor / the pot's end). Raw stops at five
 // arm positions (sorted from arm full BACK to arm full BOTTOM); the code turns them into ground-angle limits and
 // blends between them by arm angle. MEASURED Dec 2026: start (brace 1142.5, other way pins the pot at 4095), arm up
@@ -111,13 +127,23 @@ constexpr int    ARM_RAW_START      = 494;    // start position in the 24 in cub
 // measured (the Nov 28 stop converted to +25 deg, which contradicts that reading). CONVERTED from the Nov 28 stops by
 // angle (re-measure with pot_test): up LO, level HI, bottom HI.
 constexpr int    FJ_LIM_N = 5;
-constexpr double FJ_LIM_ARM_RAW[FJ_LIM_N] = {20.0,   494.5,  1126.5, 2580.5, 4014.0};   // full back | START | up | level | bottom
-constexpr double FJ_LIM_LO_RAW[FJ_LIM_N]  = {1700.0, 1142.5, 631.0,  13.0,   1257.5};   // fork down: level- | brace | brace |
-                                                                                        //   13 (pot end 10) | floor
-constexpr double FJ_LIM_HI_RAW[FJ_LIM_N]  = {4080.0, 4080.0, 4080.0, 3460.0, 2145.0};   // fork up: pot end x3 | brace | brace
-constexpr double FJ_LIMIT_MARGIN_DEG = 4.0;   // stay this far inside those stops
+// SET 4 (Dec 5): back LO = fork down till H-plate 1767-68; START LO 1126-27 (sheet says "F LEVEL" at "A DOWN": taken as
+// the fork resting on the brace, like set 3's 1142.5) and HI = fork up until the H-bar 2015-16; arm up LO = fork forward
+// down to the H-plate 303-04, HI = fork level backwards pins the pot (4095 -> guard 4080); level LO = pot END (10 ->
+// guard 13). ESTIMATES (not on the sheet): back HI (guard), level HI and both bottom stops (set 3 converted by angle).
+constexpr double FJ_LIM_ARM_RAW[FJ_LIM_N] = {25.0,   481.5,  1240.5, 2721.5, 4085.0};   // full back | START | up | level | bottom
+constexpr double FJ_LIM_LO_RAW[FJ_LIM_N]  = {1767.5, 1126.5, 303.5,  13.0,   1108.5};   // H-plate | brace | H-plate |
+                                                                                        //   pot end | floor (ESTIMATE)
+constexpr double FJ_LIM_HI_RAW[FJ_LIM_N]  = {4080.0, 2617.5, 4080.0, 3268.0, 1979.0};   // guard (EST.) | START (see below) |
+                                                                                        //   pot end | EST. | EST.
+// START HI WIDENED Dec 5 2026: the measured H-bar stop (2015.5 = ~41 deg up, ~37 allowed) made the fork stop tilting up
+// too early anywhere from arm ~110 to ~155 deg. 2617.5 = ~79 deg up (~75 allowed) is a driver request, NOT a measured
+// stop: near the start pose the fork can now reach the H-bar -- go gently there. Measure the real stop and put it back.
+constexpr double FJ_LIMIT_MARGIN_DEG = 4.0;   // stay this far inside a PHYSICAL stop (H-plate, brace, H-bar, floor)
+constexpr double FJ_POT_END_MARGIN_DEG = 1.0; // Hot_Fix_v4: only this far inside a stop that is just the pot's END
+                                              //   (raw at/below FJ_RAW_GUARD_LO or at/above FJ_RAW_GUARD_HI)
 constexpr int    FJ_RAW_GUARD_LO = 13, FJ_RAW_GUARD_HI = 4080;   // never command the FJ pot past these (ends 10 / 4095)
-constexpr int    FJ_RAW_START = 1484;         // start position with the arm at ARM_RAW_START (1484..1485)
+constexpr int    FJ_RAW_START = 1335;         // ESTIMATE: set-3 1484 moved by the FlapJack level shift (-149) -- RE-MEASURE
 // PROGRAM START: false = the arm and FlapJack stay UNPOWERED until the driver moves them (L1/L2/R1/R2), a macro or
 // the auto -- nothing moves when the program runs. true = drive to the start position (ARM/FJ_RAW_START) at once.
 constexpr bool   GO_TO_START_ON_RUN = false;
@@ -437,6 +463,11 @@ constexpr double TRACK_WIDTH_IN   = 10.0;   // wheel center to wheel center (CAD
 constexpr double KV_INPS_PER_MV   = 0.0030; // steady wheel speed per mV (FIT THIS)
 constexpr double TAU_S            = 0.25;   // first-order lag of MC55+motor+sled (FIT THIS)
 constexpr double DEADBAND_MV      = 1200;   // below this the sled does not move (FIT THIS)
+// ir_test Dec 5 2026 (left wheel, robot ON BLOCKS, so no floor load): 2000/4000/6000/8000 mV -> 4.1/10.0/16.3/21.6 in/s.
+// Slope 0.0030 in/s per mV from 2000 to 6000 mV (= KV above, confirmed); above 6000 it flattens (0.0026); unloaded
+// deadband ~650 mV (1200 kept: the floor adds load). Reverse at -4000 mV was ~9% slower than forward.
+// The auto never drives a wheel past this: the speed model is linear and the IR count is exact up to here.
+constexpr double AUTO_WHEEL_MAX_MV = 6000.0;
 
 // Process noise: how much we distrust the motion model (1-sigma).
 constexpr double SIG_V_FRAC  = 0.30;  // fraction of |v|
@@ -462,13 +493,28 @@ constexpr double W_MAX_RADPS    = 1.6;
 constexpr double TURN_IN_PLACE_DEG = 25.0; // bigger bearing error -> pivot first
 constexpr double COMMIT_EX_IN   = 6.0;   // go blind no later than this (plate-to-target)
 constexpr double COMMIT_MAX_EY_IN = 1.2; // ...and lateral error is below this
-constexpr double LOST_TIMEOUT_S = 0.6;   // coast this long without a measurement, then abort
-constexpr double MAX_SIGMA_IN   = 3.0;   // abort if the estimate gets this uncertain
-constexpr double ENTER_DIST_IN  = 18.0;  // open-loop roll-in past the doorway tape
-constexpr double ENTER_V_INPS   = 10.0;
-constexpr double SEARCH_W_RADPS = 0.5;   // slow pivot while hunting for a table tag
-constexpr double SEARCH_TIMEOUT_S = 3.0;
-constexpr double AUTO_TIMEOUT_S = 15.0;
+// Dec 5 2026 (Hot_Fix_v4) COMPETITION AUTO: sweeps back and forth, drives in deeper and sweeps again, and RETRIES
+// (backs out, searches again) instead of giving up when it loses the table. Old values in brackets.
+constexpr double LOST_TIMEOUT_S = 1.2;   // [0.6] coast this long without a measurement, then RETRY
+constexpr double MAX_SIGMA_IN   = 5.0;   // [3.0] RETRY if the estimate gets this uncertain
+constexpr double ENTER_DIST_IN  = 20.0;  // Hot_Fix_v4: 20 + sweep rounds (SEARCH_*) reach ~62 in deep while LOOKING. Sim, right
+                                         //   encoder dead: 20 in 170/200 placed (24 in farther back 171/200); 60 straight in 17/200
+                                         //   (drives past a near table) / 78/200. Old note:  // open-loop roll-in past the doorway tape. Was 18: on the field (Dec 5 2026) the
+                                         //   robot stopped well short and never saw a table tag; driver asked for >3x.
+                                         //   ENTER still ends EARLY the moment a table tag is seen (-> APPROACH).
+constexpr double ENTER_V_INPS   = 14.0;  // [10] (AUTO_WHEEL_MAX_MV 6000 caps the wheels at ~14.4 in/s anyway)
+constexpr double SEARCH_W_RADPS = 0.7;   // [0.5] pivot rate while hunting for a table tag
+constexpr double SEARCH_SWEEP_DEG = 70.0;   // sweep this far each way (Y+D side first, then the other way)
+constexpr double SEARCH_ADVANCE_IN = 14.0;  // no tag after a full sweep: drive in this much more, sweep again
+constexpr int    SEARCH_ROUNDS    = 4;      // sweeps in all
+constexpr double SEARCH_TIMEOUT_S = 30.0;   // [3.0] total search time
+constexpr double RETRY_BACK_IN    = 10.0;   // lost the table: back out this far, then sweep again
+constexpr int    AUTO_MAX_RETRIES = 3;
+constexpr double COMMIT_V_INPS    = 8.0;    // [6 = V_MIN+2] last blind push onto the table
+constexpr double AUTO_TIMEOUT_S = 45.0;  // [15]
+constexpr int    AUTO_POSITION_MS = 2000;   // Y + D-pad: robot still until arm at AUTO CARRY + FJ level (max)
+constexpr double AUTO_POSITION_ARM_TOL_DEG = 3.0;
+constexpr double AUTO_POSITION_FJ_TOL_DEG  = 4.0;
 constexpr double BACKOUT_DIST_IN = 8.0;
 
 // ---------------- OPTIONAL: IR wheel encoders (BEST IR Sensor Kit) ----------------
@@ -493,8 +539,18 @@ constexpr int    ENC_STRIPES        = 24;    // black stripes around the circle 
 //     the side it started from adds nothing.
 constexpr double IR_MAX_WHEEL_RPM   = 43.0;   // drive motor free speed (wheel rpm)
 constexpr int    IR_EDGES_PER_REV   = 48;     // 24 black + 24 white bands = 48 counted edges per wheel revolution
-constexpr double IR_MIN_EDGE_MS     = 60000.0 / (IR_MAX_WHEEL_RPM * IR_EDGES_PER_REV);   // 29.07 ms
-constexpr double IR_MIN_STABLE_MS   = 0.5 * IR_MIN_EDGE_MS;                               // 14.5 ms
+// The Brain refreshes a 3-wire input only every 10 ms, so every band LOOKS 10, 20, 30 ... ms long. At full speed
+// (ir_test Dec 5 2026, 8000 mV on blocks: 33 edges/s = 41 rpm) a third of the bands looked 20 ms long, and the old
+// 29.07 ms spacing threw them away: 73 of 99 edges counted. Allowing one refresh of jitter (19.07 ms) counts 90-91 of 99
+// at 8000 mV and every edge up to 6000 mV (replay of irtest3.txt). The rest are 10 ms bands the flicker filter must
+// keep rejecting -- so the auto keeps its wheels at or below AUTO_WHEEL_MAX_MV, where the count is exact.
+constexpr double IR_ADI_PERIOD_MS   = 10.0;   // 3-wire input refresh
+constexpr double IR_MIN_EDGE_MS     = 60000.0 / (IR_MAX_WHEEL_RPM * IR_EDGES_PER_REV) - IR_ADI_PERIOD_MS;   // 19.07 ms
+constexpr double IR_MIN_STABLE_MS   = 0.5 * 60000.0 / (IR_MAX_WHEEL_RPM * IR_EDGES_PER_REV);              // 14.5 ms
+// RIGHT encoder health (tracker/encoder_health.hpp): used only after its count moved this much ...
+constexpr long   ENC_ALIVE_EDGES    = 12;     // a quarter wheel turn
+// ... and dropped for the rest of the program if it stays still while driven for one LEFT wheel turn.
+constexpr long   ENC_DEAD_EDGES     = 48;
 // Where on the wheel face the IR sensor looks. Does NOT change the distance math
 // (that only needs WHEEL_DIAM_IN and ENC_STRIPES) -- it only sets how wide each
 // painted band is, which must be comfortably wider than the IR sensor's spot.

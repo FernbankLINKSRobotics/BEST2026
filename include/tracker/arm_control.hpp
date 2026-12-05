@@ -65,6 +65,10 @@ inline void fjGroundLimits(double armDeg, double& lo, double& hi) {
     a[i] = armDegFromRaw(cfg::FJ_LIM_ARM_RAW[i] + cfg::ARM_RAW_SHIFT);
     l[i] = fjGroundFromRaw(cfg::FJ_LIM_LO_RAW[i] + cfg::FJ_RAW_SHIFT, a[i]);
     h[i] = fjGroundFromRaw(cfg::FJ_LIM_HI_RAW[i] + cfg::FJ_RAW_SHIFT, a[i]);
+    // Hot_Fix_v4: a stop that is only the POT'S END keeps the small FJ_POT_END_MARGIN_DEG; a real stop (H-plate,
+    // brace, H-bar, floor) keeps the full FJ_LIMIT_MARGIN_DEG.
+    l[i] += (cfg::FJ_LIM_LO_RAW[i] <= cfg::FJ_RAW_GUARD_LO) ? cfg::FJ_POT_END_MARGIN_DEG : cfg::FJ_LIMIT_MARGIN_DEG;
+    h[i] -= (cfg::FJ_LIM_HI_RAW[i] >= cfg::FJ_RAW_GUARD_HI) ? cfg::FJ_POT_END_MARGIN_DEG : cfg::FJ_LIMIT_MARGIN_DEG;
   }
   auto blend = [&](const double* v) {
     if (armDeg >= a[0]) return v[0];
@@ -72,8 +76,8 @@ inline void fjGroundLimits(double armDeg, double& lo, double& hi) {
       if (armDeg >= a[i + 1]) { const double f = (armDeg - a[i]) / (a[i + 1] - a[i]); return v[i] + f * (v[i + 1] - v[i]); }
     return v[N - 1];
   };
-  lo = blend(l) + cfg::FJ_LIMIT_MARGIN_DEG;
-  hi = blend(h) - cfg::FJ_LIMIT_MARGIN_DEG;
+  lo = blend(l);                         // margins already applied per stop above
+  hi = blend(h);
   lo = std::fmax(lo, fjGroundFromRaw(cfg::FJ_RAW_GUARD_LO, armDeg));
   hi = std::fmin(hi, fjGroundFromRaw(cfg::FJ_RAW_GUARD_HI, armDeg));
   lo = std::fmax(lo, cfg::FJ_MIN_DEG);
