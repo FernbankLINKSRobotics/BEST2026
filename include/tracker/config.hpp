@@ -57,7 +57,13 @@ constexpr int    STOW_HOLD_MS      = 500;   // all five stow buttons held this l
 constexpr int    AUTO_CANCEL_GRACE_MS = 1000;   // new presses are ignored for this long after the auto starts
 constexpr double FJ_SETPOINTS_DEG[7] = {-90, -45, -15, 0, 15, 45, 90};   // B+R1/R2 (angle to the ground)
 
-// ---------------- ARM + FLAPJACK POTENTIOMETERS (pot_test readings, Dec 2026, set 3: arm pot rubber-banded) ----------------
+// ---------------- ARM + FLAPJACK POTENTIOMETERS (SET 4: competition re-measure Dec 5 2026, handwritten sheet IMG_4019) ----------------
+// Set 4 replaces set 3 (Dec 4). Every reading moved: arm +114..+141 counts, FlapJack about -150. Points marked
+// ESTIMATE were NOT on the sheet: they are the set-3 values moved by the same shift / converted by angle (re-measure
+// with pot_test when there is time). ARM: the full-bottom reading would now be ~4155, PAST the pot's end (4095): the
+// arm pot pins at 4095 about 72 deg below level, so the arm's lower soft limit is now ~-71.8 deg (was -75.3).
+// FLAPJACK: fork straight down with the arm level pins the pot (END = 10): the fork can only reach about -78 deg
+// there (pot end + 4 deg margin) -- DOOR OPEN's -90 gets clamped.
 // Raw -> degrees is a PIECEWISE-LINEAR table through measured points (arm ~16.2 counts/deg above level, ~19.0 below;
 // FlapJack ~16.2 above level, ~14.4 below). Points sorted by RAW (ascending); beyond the ends the end segments extend.
 // GEAR PLAY: at arm level the arm pot could be moved ~67 counts (~4 deg) without the arm moving (Nov 28). The ARM pot
@@ -71,25 +77,28 @@ constexpr bool USE_ARM_POT = true;
 constexpr bool USE_FJ_POT  = true;     // the Consumable Kit lists ONE pot -- confirm a second is allowed
 // Driver: L1 + L2 + R1 + R2 pressed together switches BOTH pots off (arm / FlapJack on plain voltage, like an
 // unplugged pot) and on again. The controller shows "POTS OFF".
-constexpr double ARM_RAW_SHIFT = 0.0;  // re-zero after a slip: (new level reading) - 2580.5
-constexpr double FJ_RAW_SHIFT  = 0.0;  // re-zero after a slip: (new level reading, arm level) - 1339.5
+constexpr double ARM_RAW_SHIFT = 0.0;  // re-zero after a slip: (new level reading) - 2721.5
+constexpr double FJ_RAW_SHIFT  = 0.0;  // re-zero after a slip: (new level reading, arm level) - 1190.5
 constexpr int    ARM_CAL_N = 3;
-constexpr double ARM_CAL_RAW[ARM_CAL_N] = {1126.5, 2580.5, 4014.0};   // arm straight UP | LEVEL | full bottom
+constexpr double ARM_CAL_RAW[ARM_CAL_N] = {1240.5, 2721.5, 4155.5};   // arm straight UP 1240-41 | LEVEL 2721-22 |
+                                                                      //   full bottom ESTIMATE (set-3 slope 19.0/deg)
 constexpr double ARM_CAL_DEG[ARM_CAL_N] = {90.0,   0.0,    -75.5};    //   (raising the arm LOWERS the raw value;
                                                                       //    -75.5 = CAD angle with the fork on the floor)
-constexpr double ARM_BAND_FLIP_RAW = 2326.0;  // arm pot rubber band goes slack / reverses here (measured, Dec 2026)
+constexpr double ARM_BAND_FLIP_RAW = 2463.0;  // ESTIMATE: set-3 flip (2326 = 15.7 deg) moved to the new table -- RE-MEASURE
 // The FlapJack pot reads the fork's angle to the GROUND (it does not follow the arm). Measured with the ARM LEVEL:
 constexpr int    FJ_CAL_N = 3;
-constexpr double FJ_CAL_RAW[FJ_CAL_N] = {40.0,  1339.5, 2794.5};      // fork straight DOWN | LEVEL | straight UP
+constexpr double FJ_CAL_RAW[FJ_CAL_N] = {-109.0, 1190.5, 2617.5};     // fork straight DOWN ESTIMATE (pinned: END 10;
+                                                                      //   set-3 slope 14.44/deg) | LEVEL 1190-91 | UP 2617-18
 constexpr double FJ_CAL_DEG[FJ_CAL_N] = {-90.0, 0.0,    90.0};        //   (raising the fork tip RAISES the raw value)
 constexpr bool   FJ_POT_RELATIVE_TO_ARM = false;   // false: pot = ground angle (measured). true = old assumption.
 // The same fork angle reads higher the higher the arm is (fork level: 1257.5 at arm bottom, 1339.5 level,
 // 1470.5 arm up, 1760 arm full back; fork straight up: 2794.5 level, 2933.5 arm up). That SHIFT (counts) is taken
 // off before the table above is used, blended by arm position:
 constexpr int    FJ_SHIFT_N = 4;
-constexpr double FJ_SHIFT_ARM_RAW[FJ_SHIFT_N] = {20.0,  1126.5, 2580.5, 4014.0};   // arm full back | up | level | bottom
-constexpr double FJ_SHIFT_COUNTS[FJ_SHIFT_N]  = {420.5, 135.0,  0.0,    -82.0};    // up: fork-level 131 / fork-up 139 avg
-                                                                                   // back: one reading (RE-MEASURE: 2x Nov)
+constexpr double FJ_SHIFT_ARM_RAW[FJ_SHIFT_N] = {25.0,  1240.5, 2721.5, 4085.0};   // arm full back | up | level | bottom
+constexpr double FJ_SHIFT_COUNTS[FJ_SHIFT_N]  = {213.0, 109.5,  0.0,    -82.0};    // set 4: back = fork UP 2830.5 - 2617.5;
+                                                                                   // up = fork-level 105 / fork-up 114 avg;
+                                                                                   // bottom ESTIMATE (set 3, not re-measured)
 // The pots read 10 .. 4095 end to end. At either end the reading STOPS changing, so the angle beyond it is unknown:
 // the code never pushes a joint further into a pinned end (POT_END_COUNTS from it).
 constexpr int    POT_RAW_MIN = 10, POT_RAW_MAX = 4095;
@@ -97,12 +106,13 @@ constexpr int    POT_END_COUNTS = 3;          // within this of an end = "pinned
 // Pot health: a connected pot never reads below 10, so < POT_FAULT_LO = unplugged / broken wire. (4095 can be a real
 // position, so the top end cannot be used as a fault.)
 constexpr int    POT_FAULT_LO = 5, POT_FAULT_HI = 4095;
-// NOTE: the arm uses raw 20 .. 4016 of the pot's 10 .. 4095 -- almost all of it. Re-check after any rebuild.
+// NOTE (set 4): the arm uses raw 25 .. 4095 -- it now runs INTO the pot's top end before full bottom. Re-check after any rebuild.
 // ARM limits, in raw counts (converted below). Stow = all the way back.
-constexpr int    ARM_RAW_LIMIT_BACK = 22;     // full back reads 20 (~158.5 deg): stop 2 counts short of it
-constexpr int    ARM_RAW_STOW       = 30;     // stow target: just short of that stop
-constexpr int    ARM_RAW_LIMIT_DOWN = 4010;   // full bottom reads 4012..4016 (-75.5 deg): stop just short of it
-constexpr int    ARM_RAW_START      = 494;    // start position in the 24 in cube (494..495, ~129.2 deg)
+constexpr int    ARM_RAW_LIMIT_BACK = 27;     // set 4: full back reads 25: stop 2 counts short of it
+constexpr int    ARM_RAW_STOW       = 35;     // stow target: just short of that stop
+constexpr int    ARM_RAW_LIMIT_DOWN = 4085;   // set 4: the pot pins at 4095 before the arm reaches bottom -> stop at 4085
+                                              //   (~-71.8 deg). If the arm needs to go lower, re-mesh the arm pot gear.
+constexpr int    ARM_RAW_START      = 481;    // set 4: start position in the 24 in cube ("A DOWN" 481-482)
 // FLAPJACK stops depend on where the arm is (the fork hits the brace / the floor / the pot's end). Raw stops at five
 // arm positions (sorted from arm full BACK to arm full BOTTOM); the code turns them into ground-angle limits and
 // blends between them by arm angle. MEASURED Dec 2026: start (brace 1142.5, other way pins the pot at 4095), arm up
@@ -111,13 +121,18 @@ constexpr int    ARM_RAW_START      = 494;    // start position in the 24 in cub
 // measured (the Nov 28 stop converted to +25 deg, which contradicts that reading). CONVERTED from the Nov 28 stops by
 // angle (re-measure with pot_test): up LO, level HI, bottom HI.
 constexpr int    FJ_LIM_N = 5;
-constexpr double FJ_LIM_ARM_RAW[FJ_LIM_N] = {20.0,   494.5,  1126.5, 2580.5, 4014.0};   // full back | START | up | level | bottom
-constexpr double FJ_LIM_LO_RAW[FJ_LIM_N]  = {1700.0, 1142.5, 631.0,  13.0,   1257.5};   // fork down: level- | brace | brace |
-                                                                                        //   13 (pot end 10) | floor
-constexpr double FJ_LIM_HI_RAW[FJ_LIM_N]  = {4080.0, 4080.0, 4080.0, 3460.0, 2145.0};   // fork up: pot end x3 | brace | brace
+// SET 4 (Dec 5): back LO = fork down till H-plate 1767-68; START LO 1126-27 (sheet says "F LEVEL" at "A DOWN": taken as
+// the fork resting on the brace, like set 3's 1142.5) and HI = fork up until the H-bar 2015-16; arm up LO = fork forward
+// down to the H-plate 303-04, HI = fork level backwards pins the pot (4095 -> guard 4080); level LO = pot END (10 ->
+// guard 13). ESTIMATES (not on the sheet): back HI (guard), level HI and both bottom stops (set 3 converted by angle).
+constexpr double FJ_LIM_ARM_RAW[FJ_LIM_N] = {25.0,   481.5,  1240.5, 2721.5, 4085.0};   // full back | START | up | level | bottom
+constexpr double FJ_LIM_LO_RAW[FJ_LIM_N]  = {1767.5, 1126.5, 303.5,  13.0,   1108.5};   // H-plate | brace | H-plate |
+                                                                                        //   pot end | floor (ESTIMATE)
+constexpr double FJ_LIM_HI_RAW[FJ_LIM_N]  = {4080.0, 2015.5, 4080.0, 3268.0, 1979.0};   // guard (EST.) | H-bar | pot end |
+                                                                                        //   EST. | EST.
 constexpr double FJ_LIMIT_MARGIN_DEG = 4.0;   // stay this far inside those stops
 constexpr int    FJ_RAW_GUARD_LO = 13, FJ_RAW_GUARD_HI = 4080;   // never command the FJ pot past these (ends 10 / 4095)
-constexpr int    FJ_RAW_START = 1484;         // start position with the arm at ARM_RAW_START (1484..1485)
+constexpr int    FJ_RAW_START = 1335;         // ESTIMATE: set-3 1484 moved by the FlapJack level shift (-149) -- RE-MEASURE
 // PROGRAM START: false = the arm and FlapJack stay UNPOWERED until the driver moves them (L1/L2/R1/R2), a macro or
 // the auto -- nothing moves when the program runs. true = drive to the start position (ARM/FJ_RAW_START) at once.
 constexpr bool   GO_TO_START_ON_RUN = false;

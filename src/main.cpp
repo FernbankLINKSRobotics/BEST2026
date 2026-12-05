@@ -67,7 +67,7 @@ static bool anyPressed() { for (int i = 0; i < NBTN; ++i) if (pressed[i]) return
 static char line1[20] = "Ready", line3[20] = "";
 static std::uint32_t line3Until = 0;
 // Shown on the Brain (top line) and the controller at start-up: proves which program is really running.
-static const char* BUILD_TAG = "hot_fix_v2";   // Brain line 0 + controller line 3 at start-up (slot 8)
+static const char* BUILD_TAG = "hot_fix_v2b pots";   // Brain line 0 + controller line 3 at start-up (slot 8)
 static void say(const char* s) { std::snprintf(line1, sizeof line1, "%s", s); }
 static void warn(const char* s, int ms = 3000) { std::snprintf(line3, sizeof line3, "%s", s); line3Until = pros::millis() + ms; }
 
