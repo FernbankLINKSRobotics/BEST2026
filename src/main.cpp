@@ -1,4 +1,4 @@
-// main.cpp -- LINKS 701 robot program (PROS 4), MANUAL + OPTIONAL CAMERA version.
+// main.cpp (SENSORLESS program, slot 5: no pots / encoders) -- LINKS 701 robot program (PROS 4), MANUAL + OPTIONAL CAMERA version.
 //
 // Uses the four MC55 motors, the claw servo and -- IF IT IS PLUGGED IN -- the AI Vision sensor.
 // It never touches the potentiometers, the IR wheel encoders (or their emitters) or any switch.
@@ -41,10 +41,12 @@
 using namespace trk;
 
 // ------------------------------ NO-POT PLACE TIMING (TUNE on the practice table) ------------------------------
-constexpr int PLACE_DOWN_MS    = 250;    // arm-down pulse that lowers the plate onto the table (carry -> place ~6 deg)
+// The plate HANGS from its PVC stem (config.hpp PLATE HOLDER): lower it onto the table, open the hook, lower the fork
+// off the cap, back out (the fork slot is open at the front), THEN lift. Lifting before backing out re-picks the plate.
+constexpr int PLACE_DOWN_MS    = 250;    // arm-down pulse that lowers the plate onto the table (carry -> place ~4 deg)
 constexpr int PLACE_DOWN_MV    = 3000;   // gentle: gravity helps
-constexpr int PLACE_RELEASE_MS = 300;    // wait after the claw opens
-constexpr int PLACE_UP_MS      = 250;    // arm-up pulse to lift clear before backing out
+constexpr int PLACE_RELEASE_MS = 300;    // after the hook opens: a further gentle down pulse drops the fork off the cap
+constexpr int PLACE_UP_MS      = 250;    // arm-up pulse AFTER the auto has backed out
 constexpr int CAM_CHECK_MS     = 500;    // how often to look for the camera
 
 // ------------------------------ devices ------------------------------
@@ -105,15 +107,13 @@ static void driverDrive() {
     const double x = raw / 127.0;
     return cfg::SQUARED_INPUTS ? x * std::fabs(x) : x;
   };
-  // AXES FLIPPED (Nov 13 2026): on this robot the Y axes turned it and the X axes drove it, so each stick's
-  // X and Y are swapped here. "ly"/"ry" = forward/back, "lx"/"rx" = turn, whatever axis feeds them.
-  //   Stick UP drives BACKWARD     -> put a minus in front of AXIS_FWD_SIGN below (set it to -1).
-  //   Stick RIGHT turns the robot LEFT -> set AXIS_TURN_SIGN to -1.
-  constexpr int AXIS_FWD_SIGN = 1, AXIS_TURN_SIGN = 1;
-  const int ly = AXIS_FWD_SIGN  * master.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_X);    // axis 4 -> forward
-  const int lx = AXIS_TURN_SIGN * master.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_Y);    // axis 3 -> turn
-  const int ry = AXIS_FWD_SIGN  * master.get_analog(pros::E_CONTROLLER_ANALOG_RIGHT_X);   // axis 1 -> forward
-  const int rx = AXIS_TURN_SIGN * master.get_analog(pros::E_CONTROLLER_ANALOG_RIGHT_Y);   // axis 2 -> turn
+  // Normal arcade axes: axis 3 (LEFT_Y) = forward/back, axis 4 (LEFT_X) = turn; right stick axis 2 / axis 1.
+  // Dec 4 2026: removed the Nov 13 X/Y swap. That swap was a stick-side patch for a motor-direction error,
+  // and the error was fixed properly in config.hpp on Dec 3 (ports LEFT = 2, RIGHT = -1). With both in place the
+  // robot turned on stick UP and drove on stick LEFT/RIGHT again. Fix drive direction problems in config.hpp
+  // ports ONLY (the Dining Room auto uses the same left/right commands), never by swapping or negating sticks here.
+  const int ly = master.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_Y), lx = master.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_X);
+  const int ry = master.get_analog(pros::E_CONTROLLER_ANALOG_RIGHT_Y), rx = master.get_analog(pros::E_CONTROLLER_ANALOG_RIGHT_X);
   double fwd, turn;
   if (std::abs(ly) > cfg::LEFT_PRIORITY_DB || std::abs(lx) > cfg::LEFT_PRIORITY_DB) {      // left stick: full speed
     fwd = shape(ly); turn = cfg::TURN_SCALE * shape(lx);
@@ -178,12 +178,9 @@ static bool placeHook(bool firstCall, int& armMv) {
       armMv = -PLACE_DOWN_MV;
       if (dt >= (std::uint32_t)PLACE_DOWN_MS) { phase = 1; t0 = now; claw(cfg::CLAW_OPEN, "open"); }
       return false;
-    case 1:                                                    // 2) let go
-      if (dt >= (std::uint32_t)PLACE_RELEASE_MS) { phase = 2; t0 = now; }
-      return false;
-    case 2:                                                    // 3) lift clear
-      armMv = cfg::ARM_MV;
-      if (dt >= (std::uint32_t)PLACE_UP_MS) { phase = 3; return true; }
+    case 1:                                                    // 2) hook open, fork down off the cap (no lift!)
+      armMv = -PLACE_DOWN_MV;
+      if (dt >= (std::uint32_t)PLACE_RELEASE_MS) { phase = 2; return true; }
       return false;
     default: return true;
   }
@@ -207,6 +204,7 @@ void autonomous() {}   // BEST does not use VEX field control; the auto is butto
 void opcontrol() {
   int loop = 0;
   bool wasPlacing = false, autoWasRunning = false;
+  std::uint32_t liftUntil = 0;
   std::uint32_t autoStartMs = 0;
   std::vector<RawTag> tags;
   while (true) {
@@ -262,11 +260,12 @@ void opcontrol() {
     else driverDrive();
     if (autoWasRunning && !diningAuto.running()) {                 // auto just ended
       const auto& t = diningAuto.telemetry();
-      if (t.state == AutoState::DONE) say("Auto done");
+      if (t.state == AutoState::DONE) { say("Auto done"); liftUntil = pros::millis() + PLACE_UP_MS; }   // backed out: lift
       else if (std::strcmp(t.abortReason, "driver cancelled") == 0) say("Auto cancelled");
       else { say("Auto stopped"); warn(t.abortReason, 5000); }
     }
     autoWasRunning = diningAuto.running();
+    if (pros::millis() < liftUntil && armMv == 0) armMv = cfg::ARM_MV;   // timed lift after the back-out
     armMotor.move_voltage(armMv);
     flapjackMotor.move_voltage(fjMv);
 

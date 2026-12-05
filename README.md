@@ -1,4 +1,28 @@
-# Warning: This is the sensorless version of the BEST2026 robot code. README has not yet been updated as such.
+# Dec 5 2026: shared config.hpp updated (best-guess AI Vision colours, old-decal panel off, strip orange off via the
+# new per-colour switch VIS_COLOR_ENABLED, CAM TUNE settings). Keep include/tracker/ identical in all programs.
+
+# SENSORLESS program (slot 5): manual + optional camera, no pots / IR encoders / switches
+
+## Dec 4 2026 update
+src/main.cpp = the PROS branch's manual_version/main.cpp (newest: hang-plate place sequence -- lower, open hook,
+fork off the cap, back out, THEN lift) with the Nov 13 stick X/Y swap removed: left stick axis 3 = forward/back,
+axis 4 = turn; right stick axis 2 / axis 1 at half speed. Drive direction is fixed in config.hpp ports only.
+Kernel upgraded 4.2.2 -> 4.2.3 to match the other programs. Check on blocks: stick UP -> both wheels forward,
+stick RIGHT -> robot turns clockwise.
+Map: L1/L2 arm, R1/R2 FlapJack (plain voltage), D-pad claw (LEFT open, RIGHT closed, UP finger up, DOWN finger
+down), Y+Dleft / Y+Dright start the Dining Room auto (camera needed; set the carry pose BY HAND first; place step
+is timed: tune PLACE_* in main.cpp). A/B/X unused. Nothing moves at startup.
+
+All five programs ship the SAME include/tracker/ (from the PROS branch, Dec 4 2026 16:50, commit 8d5fde8):
+Dec 2026 pot tables (set 3, arm pot rubber-banded: arm level 2580.5, up 1126.5, bottom 4014; FlapJack level 1339.5,
+down 40, up 2794.5; band flip 2326 ~ +15.7 deg; FlapJack stops at 5 arm positions), the 43-RPM IR counter, the
+per-decal AI Vision colour sets, drive ports LEFT = 2 / RIGHT = -1. Keep include/tracker/ identical in every program:
+after pasting new numbers into one config.hpp, copy that file into the others.
+Each folder is a complete PROS 4.2.3 project with its own name + Brain slot: open it, `pros make clean`, `pros mu`.
+Syntax-checked against the PROS headers with g++ (Dec 4); not built with the ARM toolchain -- run `pros make` first.
+
+---
+(older notes below)
 
 # links_vision -- LINKS BEST Team 701 match program (PROS 4): controls v2 + Dining Room auto + camera self-check
 
