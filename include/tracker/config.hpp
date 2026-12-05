@@ -21,7 +21,9 @@ namespace cfg {
 constexpr int PORT_LEFT_DRIVE  = 2;    // port 2 -> LEFT wheel
 constexpr int PORT_RIGHT_DRIVE = -1;   // port 1 -> RIGHT wheel (reversed)
 constexpr int PORT_ARM         = 4;    // MC55 -> main 4-bar arm motor
-constexpr int PORT_FLAPJACK    = 5;    // MC55 -> FlapJack end (wrist) motor
+constexpr int PORT_FLAPJACK    = -5;   // MC55 -> FlapJack end (wrist) motor. REVERSED (Dec 5 2026): + volts must RAISE
+                                       //   the tip (pot raw rises). With +5, R1 lowered the tip, so the soft limits
+                                       //   blocked the wrong button at each stop and the hold loop pushed the wrong way.
 constexpr int PORT_AIVISION    = 10;   // AI Vision Sensor
 
 // ---------------- 3-wire ports (A-H) ----------------
@@ -84,7 +86,7 @@ constexpr double ARM_CAL_RAW[ARM_CAL_N] = {1240.5, 2721.5, 4155.5};   // arm str
                                                                       //   full bottom ESTIMATE (set-3 slope 19.0/deg)
 constexpr double ARM_CAL_DEG[ARM_CAL_N] = {90.0,   0.0,    -75.5};    //   (raising the arm LOWERS the raw value;
                                                                       //    -75.5 = CAD angle with the fork on the floor)
-constexpr double ARM_BAND_FLIP_RAW = 2463.0;  // ESTIMATE: set-3 flip (2326 = 15.7 deg) moved to the new table -- RE-MEASURE
+constexpr double ARM_BAND_FLIP_RAW = 2230.0;  // ESTIMATE: set-3 flip (2326 = 15.7 deg) moved to the new table -- RE-MEASURE
 // The FlapJack pot reads the fork's angle to the GROUND (it does not follow the arm). Measured with the ARM LEVEL:
 constexpr int    FJ_CAL_N = 3;
 constexpr double FJ_CAL_RAW[FJ_CAL_N] = {-109.0, 1190.5, 2617.5};     // fork straight DOWN ESTIMATE (pinned: END 10;
